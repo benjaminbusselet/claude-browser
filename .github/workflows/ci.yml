@@ -1,0 +1,16 @@
+# Vérification automatique à chaque envoi : shellcheck puis tests, sur une machine macOS de GitHub
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install shellcheck
+        run: brew install shellcheck
+      - name: Tests
+        run: tests/run-tests.sh
