@@ -1,10 +1,11 @@
 #!/bin/bash
 # claude-tools : conversations et caches de Claude Code. Sans argument : menu au clavier.
 #
-# Commandes (à lancer avec Claude Code fermé)
+# Commandes (à lancer avec Claude Code fermé, sauf traces)
 #   conv-list         : conversations, puis reprise ou mise à la Corbeille
 #   conv --all        : toutes les conversations à la Corbeille
 #   claude-cache      : vide cache/, debug/, backups/ et le dossier temporaire de Claude Code
+#   traces [--auto]   : efface les fichiers temporaires inactifs depuis un jour (--auto : sans question)
 # Réglages
 #   lang [en|fr]      : langue de claude-tools (anglais par défaut)
 # Option
@@ -375,6 +376,18 @@ conv_all() {
     [ -f "$CLAUDE_DIR/history.jsonl" ] && trash_item "$CLAUDE_DIR/history.jsonl"
 }
 
+# Dossier de travail temporaire d'une conversation : $TMP_DIR/s/<numéro>. Le numéro n'est écrit que dans la
+# conversation ; seule la première mention compte, les suivantes peuvent parler d'une autre conversation.
+conv_scratch() {
+    local f n
+    for f in "$CLAUDE_DIR/projects"/*/"$1.jsonl"; do
+        [ -f "$f" ] || continue
+        n=$(grep -m1 -oE "$TMP_DIR/s/[0-9]+/scratchpad" "$f" | head -1)
+        [ -n "$n" ] && { printf '%s' "${n%/scratchpad}"; return 0; }
+    done
+    return 0
+}
+
 conv_one() {
     local cid="$1" targets=() item agents=0 sub pid f
 
@@ -415,6 +428,8 @@ conv_one() {
         while IFS= read -r -d '' item; do
             targets+=("$item")
         done < <(find "$TMP_DIR" -mindepth 2 -maxdepth 2 -name "$cid" -print0)
+        item=$(conv_scratch "$cid")
+        [ -n "$item" ] && [ -d "$item" ] && targets+=("$item")
     fi
 
     local hist=0
@@ -473,6 +488,55 @@ claude_cache() {
     empty_dir "$TMP_DIR"
 }
 
+# --- traces ---------------------------------------------------------------
+
+# Fichiers temporaires laissés par Claude Code. Ceux des conversations ouvertes sont gardés.
+traces() {
+    local f pid id since start keep=() targets=() item
+    case "${1:-}" in ""|--auto) ;; *) usage ;; esac
+    since=$(($(date +%s) - 86400))
+    # Conversations ouvertes : rien de ce qui a servi depuis leur lancement n'est touché
+    for f in "$CLAUDE_DIR/sessions"/*.json; do
+        [ -f "$f" ] || continue
+        pid=$(basename "$f" .json)
+        if ! [[ "$pid" =~ ^[0-9]+$ ]] || ! kill -0 "$pid" 2>/dev/null; then continue; fi
+        start=$(sed -nE 's/.*"startedAt": ?([0-9]{10})[0-9]{3}.*/\1/p' "$f" | head -1)
+        id=$(sed -nE 's/.*"sessionId": ?"([0-9a-fA-F-]+)".*/\1/p' "$f" | head -1)
+        # Conversation ouverte illisible : ne rien effacer
+        if [ -z "$start" ] || [ -z "$id" ]; then msg "Conversation ouverte illisible : rien effacé."; return 0; fi
+        [ "$start" -lt "$since" ] && since=$start
+        keep+=("/$id" "$(conv_scratch "$id")")
+    done
+    since=$(date -r "$since" "+%Y-%m-%d %H:%M:%S")
+
+    while IFS= read -r -d '' item; do
+        for f in ${keep[@]+"${keep[@]}"}; do
+            [ -n "$f" ] && [[ "$item" == *"$f" ]] && continue 2
+        done
+        [ -z "$(find "$item" -newermt "$since" -print 2>/dev/null | head -1)" ] && targets+=("$item")
+    done < <(find "$TMP_DIR" -mindepth 2 -maxdepth 2 -type d -print0 2>/dev/null)
+    # Dossiers vides laissés dans le dossier perso : un seul fichier dedans, et ils sont gardés
+    while IFS= read -r -d '' item; do
+        [ -z "$(find "$item" \( ! -type d -o -newermt "$since" \) -print 2>/dev/null | head -1)" ] && targets+=("$item")
+    done < <(find "$HOME" -mindepth 1 -maxdepth 1 -type d -name ".claude-empty-*" -print0 2>/dev/null)
+    # Journaux de tests téléchargés par gh, qui les reprend au besoin
+    while IFS= read -r -d '' item; do
+        targets+=("$item")
+    done < <(find "$HOME/.cache/gh" -mindepth 1 -maxdepth 1 -type f -name "run-log-*.zip" -print0 2>/dev/null)
+
+    [ ${#targets[@]} -gt 0 ] || { msg "Aucune trace."; return 0; }
+    msg "Seront effacés définitivement :"
+    printf '  - %s\n' "${targets[@]}"
+    [ "$DRY_RUN" -eq 1 ] && { msg "Mode simulation : rien ne sera modifié."; return 0; }
+    [ "${1:-}" = "--auto" ] || confirm
+    for item in "${targets[@]}"; do
+        case "$item" in
+            "$HOME"/.claude-empty-*) find "$item" -type d -empty -delete ;;
+            *) rm -rf "$item" ;;
+        esac && count=$((count + 1))
+    done
+}
+
 # --- menu -----------------------------------------------------------------
 # Au clavier dans un vrai terminal ; par numéros sinon (tests, saisie redirigée).
 
@@ -525,7 +589,7 @@ menu_select() {
 
 # Entrées du menu : "commande|libellé" ; la dernière ferme le script
 MENU=("conv-list|Conversations : reprendre ou supprimer" "conv --all|Toutes les conversations à la Corbeille"
-      "claude-cache|Vider les caches de Claude Code" "lang|Langue : English / Français" "quit|Quitter")
+      "claude-cache|Vider les caches de Claude Code" "traces|Effacer les fichiers temporaires inactifs" "lang|Langue : English / Français" "quit|Quitter")
 
 menu() {
     local entry words=()
@@ -564,6 +628,7 @@ run() {
             [ $# -eq 2 ] && [ "$2" = "--all" ] || usage
             conv_all ;;
         claude-cache) claude_cache ;;
+        traces) traces "${2:-}" ;;
         lang) lang_run "${2:-}" ;;
         *) usage ;;
     esac
@@ -579,10 +644,11 @@ run() {
 i18n_catalog() {
     cat <<'EOF'
 claude-tools : conversations et caches de Claude Code. Sans argument : menu au clavier.	claude-tools: Claude Code conversations and caches. Without arguments: keyboard menu.
-Commandes (à lancer avec Claude Code fermé)	Commands (run with Claude Code closed)
+Commandes (à lancer avec Claude Code fermé, sauf traces)	Commands (run with Claude Code closed, except traces)
   conv-list         : conversations, puis reprise ou mise à la Corbeille	  conv-list         : conversations, then resume or move to the Trash
   conv --all        : toutes les conversations à la Corbeille	  conv --all        : all conversations to the Trash
   claude-cache      : vide cache/, debug/, backups/ et le dossier temporaire de Claude Code	  claude-cache      : empty cache/, debug/, backups/ and the Claude Code temporary folder
+  traces [--auto]   : efface les fichiers temporaires inactifs depuis un jour (--auto : sans question)	  traces [--auto]   : delete temporary files unused for a day (--auto: no question)
 Réglages	Settings
   lang [en|fr]      : langue de claude-tools (anglais par défaut)	  lang [en|fr]      : claude-tools language (English by default)
 Option	Option
@@ -636,6 +702,10 @@ Numéro (vide = retour) : 	Number (empty = back):
 Conversations : reprendre ou supprimer	Conversations: resume or delete
 Toutes les conversations à la Corbeille	All conversations to the Trash
 Vider les caches de Claude Code	Empty the Claude Code caches
+Effacer les fichiers temporaires inactifs	Delete unused temporary files
+Conversation ouverte illisible : rien effacé.	Unreadable open conversation: nothing deleted.
+Aucune trace.	No leftovers.
+Seront effacés définitivement :	Will be deleted permanently:
 Langue : English / Français	Language: English / Français
 Quitter	Quit
 claude-tools : choisis une action	claude-tools: choose an action

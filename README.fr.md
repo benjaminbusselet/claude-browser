@@ -13,16 +13,17 @@
 | `conv-list` | Liste les conversations (date, projet, résumé), puis en reprend une ou en met à la Corbeille |
 | `conv --all` | Met toutes les conversations à la Corbeille |
 | `claude-cache` | Vide `cache/`, `debug/`, `backups/` et le dossier temporaire de Claude Code |
+| `traces` | Efface les fichiers temporaires inactifs depuis un jour : dossiers de session de Claude Code, dossiers `~/.claude-empty-*` vides, journaux de tests GitHub. Les sessions ouvertes sont gardées. `--auto` : sans question, pour un hook `SessionStart` ou `SessionEnd` |
 | `lang en/fr` | Langue de l'interface (anglais par défaut) |
 
 `./claude-tools.sh -h` affiche la liste complète. Sans argument, un menu au clavier s'ouvre.
 
 ## Sécurité
 
-- **Corbeille, pas suppression** : conversations et historiques vont à la Corbeille. Seuls les caches, recréés par Claude Code, sont supprimés directement.
+- **Corbeille, pas suppression** : conversations et historiques vont à la Corbeille. Seuls les caches et les fichiers temporaires sont supprimés directement.
 - **Confirmation** : chaque action liste ce qu'elle touche et demande avant d'agir.
 - **Simulation** : `./claude-tools.sh --dry-run <commande>` ne modifie rien.
-- **Ferme Claude Code avant** : un avertissement s'affiche s'il semble ouvert.
+- **Ferme Claude Code avant** (sauf pour `traces`) : un avertissement s'affiche s'il semble ouvert.
 
 ## Prérequis
 

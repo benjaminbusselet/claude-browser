@@ -13,16 +13,17 @@
 | `conv-list` | Lists conversations (date, project, summary), then resumes one or moves some to the Trash |
 | `conv --all` | Moves all conversations to the Trash |
 | `claude-cache` | Empties `cache/`, `debug/`, `backups/` and the Claude Code temporary folder |
+| `traces` | Deletes temporary files unused for a day: Claude Code session folders, empty `~/.claude-empty-*` folders, GitHub test logs. Sessions in use are kept. `--auto`: no question, for a `SessionStart` or `SessionEnd` hook |
 | `lang en/fr` | Interface language (English by default) |
 
 Run `./claude-tools.sh -h` for the full list. Without arguments, a keyboard menu opens.
 
 ## Safety first
 
-- **Trash, not delete**: conversations and histories go to the Trash. Only caches, which Claude Code recreates, are deleted directly.
+- **Trash, not delete**: conversations and histories go to the Trash. Only caches and temporary files are deleted directly.
 - **Confirmation**: every action lists what it will touch and asks before acting.
 - **Dry run**: `./claude-tools.sh --dry-run <command>` changes nothing.
-- **Close Claude Code first**: a warning is shown if it seems to be running.
+- **Close Claude Code first** (except for `traces`): a warning is shown if it seems to be running.
 
 ## Requirements
 
