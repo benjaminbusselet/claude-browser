@@ -226,6 +226,7 @@ claude_notice() {
 # --- conversations --------------------------------------------------------
 
 # Une ligne par conversation, la plus récente d'abord : date, projet, id, résumé, fichier
+# Séparateur \037 et non tabulation : avec une tabulation, un résumé vide décalerait les colonnes
 conv_scan() {
     local f id date project prompt
     [ -d "$CLAUDE_DIR/projects" ] && command -v jq >/dev/null || return 0
@@ -238,7 +239,7 @@ conv_scan() {
             | .message.content
             | if type == "string" then . else (map(select(.type == "text") | .text) | join(" ")) end' \
             "$f" 2>/dev/null | grep -vE '^[[:space:]]*(<|$)' | head -1 | tr '\n' ' ' | cut -c1-60)
-        printf '%s\t%s\t%s\t%s\t%s\n' "$date" "$project" "$id" "$prompt" "$f"
+        printf '%s\037%s\037%s\037%s\037%s\n' "$date" "$project" "$id" "$prompt" "$f"
     done < <(find "$CLAUDE_DIR/projects" -mindepth 2 -maxdepth 2 -name "*.jsonl" -print0 | xargs -0 ls -t 2>/dev/null)
 }
 
@@ -250,13 +251,62 @@ conv_list() {
     command -v jq >/dev/null || { msg "jq requis pour la liste."; exit 1; }
     hdr "%3s  %-16s  %-24s  %-36s  %s\n" "N°" "Date" "Projet" "Id" "Résumé"
     printf '%.0s-' {1..145}; echo
-    while IFS=$'\t' read -r date project id prompt f; do
+    while IFS=$'\037' read -r date project id prompt f; do
         n=$((n + 1))
         CONV_IDS+=("$id")
         CONV_FILES+=("$f")
         cprintf "%3d  %-16s  %-24.24s  %-36s  %s\n" "$n" "$date" "$project" "$id" "$prompt"
     done < <(conv_scan)
     [ "$n" -gt 0 ] || msg "Aucune conversation."
+}
+
+# Dossier d'origine disparu : range la conversation sous un autre dossier, choisi par l'utilisateur.
+# $1 : fichier de la conversation, $2 : ancien dossier (vide s'il est inconnu). Affiche le nouveau dossier.
+conv_move() {
+    local file="$1" old="$2" new enc dest id base d i list=()
+    msg "Dossier d'origine introuvable : %s" "$old" >&2
+    # Choix proposés : le plus proche parent qui existe, puis ses sous-dossiers, les plus récents d'abord
+    base="$old"
+    while [ -n "$base" ] && [ ! -d "$base" ]; do base=$(dirname "$base"); done
+    if [ -n "$base" ]; then
+        list+=("$base")
+        while IFS= read -r d; do
+            list+=("$d")
+        done < <(find "$base" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -exec stat -f '%m %N' {} + 2>/dev/null \
+            | sort -rn | head -14 | cut -d' ' -f2-)
+        msg "Dossiers proches :" >&2
+        for i in "${!list[@]}"; do
+            printf '%3d  %s\n' $((i + 1)) "${list[$i]}" >&2
+        done
+    fi
+    ask "Reprendre dans quel dossier ? N° ou chemin (vide = %s) : " "$PWD" >&2
+    read -r new
+    if [[ $new =~ ^[0-9]+$ ]]; then
+        { [ $((10#$new)) -ge 1 ] && [ $((10#$new)) -le ${#list[@]} ]; } || { msg "Numéro invalide : %s" "$new" >&2; return 1; }
+        new="${list[$((10#$new - 1))]}"
+    fi
+    new="${new:-$PWD}"
+    new="${new/#\~/$HOME}"
+    [ -d "$new" ] || { msg "Dossier introuvable : %s" "$new" >&2; return 1; }
+    new=$(cd "$new" && pwd -P)
+    enc=$(printf '%s' "$new" | sed 's/[^A-Za-z0-9]/-/g')
+    dest="$CLAUDE_DIR/projects/$enc"
+    id=$(basename "$file" .jsonl)
+    [ -e "$dest/$id.jsonl" ] && { msg "Existe déjà : %s" "$dest/$id.jsonl" >&2; return 1; }
+    if [ "$DRY_RUN" -eq 1 ]; then
+        msg "[simulation] %s -> %s" "$file" "$dest/" >&2
+        return 0
+    fi
+    mkdir -p "$dest" && mv "$file" "$dest/" || return 1
+    [ -d "${file%.jsonl}" ] && { mv "${file%.jsonl}" "$dest/" || return 1; }
+    file="$dest/$id.jsonl"
+    # Chemins réécrits (ancien dossier, ou tous s'il est inconnu) : la reprise suivante retrouve le dossier
+    OLD="$old" NEW="$new" perl -i -pe '
+        BEGIN { sub esc { my $s = shift; $s =~ s/([\\"])/\\$1/g; $s } ($o, $n) = (esc($ENV{OLD}), esc($ENV{NEW})) }
+        if ($o eq "") { s/"cwd":"(?:[^"\\]|\\.)*"/"cwd":"$n"/g } else { s/"cwd":"\Q$o\E"/"cwd":"$n"/g }
+    ' "$file" || return 1
+    msg "Conversation déplacée vers : %s" "$new" >&2
+    printf '%s' "$new"
 }
 
 # Liste numérotée, puis une saisie : "r N" (resume) ou "d N N N" (delete)
@@ -280,7 +330,8 @@ conv_menu() {
             project=$(basename "$(dirname "${CONV_FILES[$((num - 1))]}")")
             dir=$(jq -r 'select(.cwd) | .cwd' "${CONV_FILES[$((num - 1))]}" 2>/dev/null \
                 | awk -v p="$project" '{ e = $0; gsub(/[^A-Za-z0-9]/, "-", e) } e == p { print; exit }')
-            [ -d "$dir" ] || { msg "Dossier d'origine introuvable : %s" "$dir"; exit 1; }
+            [ -d "$dir" ] || dir=$(conv_move "${CONV_FILES[$((num - 1))]}" "$dir") || exit 1
+            [ "$DRY_RUN" -eq 1 ] && exit 0
             cd "$dir" && exec claude --resume "$cid"
             ;;
         d|delete)
@@ -564,6 +615,11 @@ Résumé	Summary
 r N = resume, d N N = delete (vide = annuler) : 	r N = resume, d N N = delete (empty = cancel):
 resume : un seul numéro.	resume: one number only.
 Dossier d'origine introuvable : %s	Original folder not found: %s
+Dossiers proches :	Nearby folders:
+Reprendre dans quel dossier ? N° ou chemin (vide = %s) : 	Resume in which folder? No. or path (empty = %s):
+Existe déjà : %s	Already exists: %s
+[simulation] %s -> %s	[simulation] %s -> %s
+Conversation déplacée vers : %s	Conversation moved to: %s
 Conversations à supprimer : %s	Conversations to delete: %s
 Dossier : %s	Folder: %s
 Seront mis à la Corbeille :	Will be moved to the Trash:

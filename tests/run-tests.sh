@@ -78,6 +78,47 @@ else
 fi
 end_home
 
+echo "3b. Reprise quand le dossier d'origine a disparu"
+new_home
+if command -v jq >/dev/null; then
+    # Conversation rangée sous « /disparu/projet », dossier absent ; faux « claude » qui note où il est lancé
+    mkdir -p "$T/.claude/projects/-disparu-projet/dddddddd-4444/subagents" "$T/bin" "$T/neuf"
+    printf '{"type":"user","cwd":"/disparu/projet","message":{"content":"salut"}}\n' > "$T/.claude/projects/-disparu-projet/dddddddd-4444.jsonl"
+    # shellcheck disable=SC2016  # le faux « claude » développe lui-même $* et $(pwd)
+    printf '#!/bin/bash\necho "claude $* dans $(pwd -P)"\n' > "$T/bin/claude"
+    chmod +x "$T/bin/claude"
+    neuf=$(cd "$T/neuf" && pwd -P)
+    enc=$(printf '%s' "$neuf" | sed 's/[^A-Za-z0-9]/-/g')
+    out=$(printf 'r 1\n%s\n' "$T/neuf" | PATH="$T/bin:$PATH" run conv-list)
+    check "reprise lancée dans le nouveau dossier" grep -q "claude --resume dddddddd-4444 dans $neuf" <<< "$out"
+    check "conversation rangée sous le nouveau dossier" test -e "$T/.claude/projects/$enc/dddddddd-4444.jsonl"
+    check "dossier lié déplacé aussi" test -d "$T/.claude/projects/$enc/dddddddd-4444/subagents"
+    check "chemin réécrit dans la conversation" grep -q "\"cwd\":\"$neuf\"" "$T/.claude/projects/$enc/dddddddd-4444.jsonl"
+    out=$(printf 'r 1\n' | PATH="$T/bin:$PATH" run conv-list)
+    check "reprise suivante : plus de question" grep -q "claude --resume dddddddd-4444 dans $neuf" <<< "$out"
+    mkdir -p "$T/.claude/projects/-disparu-x"
+    printf '{"cwd":"/disparu/x"}\n' > "$T/.claude/projects/-disparu-x/eeeeeeee-5555.jsonl"
+    touch -t 203001010000 "$T/.claude/projects/-disparu-x/eeeeeeee-5555.jsonl"
+    out=$(printf 'r 1\n/nulle/part\n' | PATH="$T/bin:$PATH" run conv-list)
+    check "nouveau dossier absent : refusé" grep -q "Folder not found: /nulle/part" <<< "$out"
+    # Choix dans la liste des dossiers proches : parent existant de « /disparu/proche/x » = $T/proche
+    mkdir -p "$T/proche/vieux" "$T/proche/recent" "$T/proche/.cache"
+    touch -t 202001010000 "$T/proche/vieux"
+    proche=$(cd "$T/proche" && pwd -P)
+    p2="$T/.claude/projects/$(printf '%s' "$proche/x" | sed 's/[^A-Za-z0-9]/-/g')"
+    mkdir -p "$p2"
+    printf '{"cwd":"%s"}\n' "$proche/x" > "$p2/ffffffff-6666.jsonl"
+    touch -t 203101010000 "$p2/ffffffff-6666.jsonl"
+    out=$(printf 'r 1\n9\n' | PATH="$T/bin:$PATH" run conv-list)
+    liste=$(grep -E '^ +[0-9]+  /' <<< "$out" | sed 's/^ *//')
+    check "liste : parent en 1, récent avant ancien" test "$liste" = "$(printf '1  %s\n2  %s\n3  %s' "$proche" "$proche/recent" "$proche/vieux")"
+    check "liste : dossiers cachés exclus" bash -c "! grep -q '/.cache' <<< \"\$1\"" _ "$out"
+    check "numéro hors liste : refusé" grep -q "Invalid number: 9" <<< "$out"
+    out=$(printf 'r 1\n2\n' | PATH="$T/bin:$PATH" run conv-list)
+    check "choix par numéro : reprise dans ce dossier" grep -q "claude --resume ffffffff-6666 dans $proche/recent" <<< "$out"
+fi
+end_home
+
 echo "4. Tout à la Corbeille, caches, simulation"
 new_home
 fake_conv cccccccc-3333
