@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Changed
 
+- Renamed from `claude-tools` to `claude-browser`.
 - Without arguments, the list of conversations opens directly.
 - Deleting a conversation also deletes its temporary folders and session data. An open conversation is refused.
 

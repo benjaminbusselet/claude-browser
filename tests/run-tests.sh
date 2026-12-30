@@ -1,10 +1,10 @@
 #!/bin/bash
-# Tests de claude-tools. Chaque test tourne dans un dossier perso temporaire, avec de fausses conversations :
+# Tests de claude-browser. Chaque test tourne dans un dossier perso temporaire, avec de fausses conversations :
 # rien n'est touché sur le vrai Mac. Usage : tests/run-tests.sh
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
-SCRIPT="$ROOT/claude-tools.sh"
+SCRIPT="$ROOT/claude-browser.sh"
 pass=0
 fail=0
 
@@ -61,7 +61,7 @@ new_home
 check "aide en anglais" grep -q "then resume or delete (same as without arguments)" <<< "$(run --help)"
 fake_conv aaaaaaaa-1111
 fake_conv bbbbbbbb-2222
-check "--version affiche la version" grep -q "^claude-tools [0-9]*\.[0-9]*\.[0-9]*$" <<< "$(run --version)"
+check "--version affiche la version" grep -q "^claude-browser [0-9]*\.[0-9]*\.[0-9]*$" <<< "$(run --version)"
 if command -v jq >/dev/null; then
     list=$(echo "" | run)
     check "sans argument : les deux conversations sont listées" test "$(grep -c -E 'aaaaaaaa-1111|bbbbbbbb-2222' <<< "$list")" -eq 2
@@ -123,7 +123,7 @@ echo "4. Suppression complète d'une conversation"
 new_home
 C="$T/.claude"; ID=aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa; AUTRE=bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb
 S="$T/tmpc/s"
-delete() { HOME="$T" CLAUDE_CONFIG_DIR="$C" TMPDIR_CLAUDE="$T/tmpc" CLAUDE_TOOLS_LIB=1 TOOLS_LANG=en bash -c "source '$SCRIPT'; ASSUME_YES=1; DRY_RUN=${2:-0}; conv_one '$1'" 2>&1; }
+delete() { HOME="$T" CLAUDE_CONFIG_DIR="$C" TMPDIR_CLAUDE="$T/tmpc" CLAUDE_BROWSER_LIB=1 TOOLS_LANG=en bash -c "source '$SCRIPT'; ASSUME_YES=1; DRY_RUN=${2:-0}; conv_one '$1'" 2>&1; }
 for id in "$ID" "$AUTRE"; do
     fake_conv "$id"
     mkdir -p "$C/session-env/$id" "$C/file-history/$id" "$T/tmpc/-p/$id/images" "$T/tmpc/controle/$id" "$C/sessions"
@@ -211,7 +211,7 @@ new_home
 rm -rf "$T/.claude"
 check "dossier manquant signalé" grep -q "Folder not found" <<< "$(run conv-list)"
 run lang fr >/dev/null
-check "langue mémorisée" test "$(cat "$T/Library/Application Support/io.github.benjaminbusselet.claude-tools/lang")" = fr
+check "langue mémorisée" test "$(cat "$T/Library/Application Support/io.github.benjaminbusselet.claude-browser/lang")" = fr
 end_home
 
 echo

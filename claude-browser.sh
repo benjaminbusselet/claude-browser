@@ -1,20 +1,20 @@
 #!/bin/bash
-# claude-tools : conversations de Claude Code. Sans argument : liste, puis reprise ou suppression.
+# claude-browser : conversations de Claude Code. Sans argument : liste, puis reprise ou suppression.
 #
 # Commandes
 #   conv-list         : conversations, puis reprise ou suppression (comme sans argument)
 #   traces [--auto]   : efface les restes sans conversation, après un jour (--auto : sans question)
 #   controle debut|fin : pour les hooks de Claude Code, signale les fichiers créés pendant une réponse
 # Réglages
-#   lang en|fr        : langue de claude-tools (anglais par défaut)
+#   lang en|fr        : langue de claude-browser (anglais par défaut)
 # Option
 #   --dry-run <cmd>   : simulation, rien n'est modifié
-#   --version         : version de claude-tools
+#   --version         : version de claude-browser
 
 set -u
 
 VERSION="0.1.0"
-APP_ID="io.github.benjaminbusselet.claude-tools"
+APP_ID="io.github.benjaminbusselet.claude-browser"
 
 # Sans langue système définie, les textes accentués seraient mal comparés
 [ -n "${LC_ALL:-}${LC_CTYPE:-}${LANG:-}" ] || export LC_CTYPE=UTF-8
@@ -40,7 +40,7 @@ usage() {
 
 # --- langue -------------------------------------------------------------------
 # Les textes sont écrits en français dans le script ; t() les traduit en anglais (langue par défaut)
-# grâce au catalogue i18n_catalog, placé en fin de script. Choix mémorisé par « claude-tools lang fr|en ».
+# grâce au catalogue i18n_catalog, placé en fin de script. Choix mémorisé par « claude-browser lang fr|en ».
 
 TOOLS_LANG="${TOOLS_LANG:-$(cat "$TOOLS_DATA/lang" 2>/dev/null)}"
 case "$TOOLS_LANG" in fr|en) ;; *) TOOLS_LANG="en" ;; esac
@@ -575,12 +575,12 @@ run() {
 
 i18n_catalog() {
     cat <<'EOF'
-claude-tools : conversations de Claude Code. Sans argument : liste, puis reprise ou suppression.	claude-tools: Claude Code conversations. Without arguments: list, then resume or delete.
+claude-browser : conversations de Claude Code. Sans argument : liste, puis reprise ou suppression.	claude-browser: Claude Code conversations. Without arguments: list, then resume or delete.
 Commandes	Commands
   conv-list         : conversations, puis reprise ou suppression (comme sans argument)	  conv-list         : conversations, then resume or delete (same as without arguments)
   traces [--auto]   : efface les restes sans conversation, après un jour (--auto : sans question)	  traces [--auto]   : delete leftovers without a conversation, after a day (--auto: no question)
   controle debut|fin : pour les hooks de Claude Code, signale les fichiers créés pendant une réponse	  controle debut|fin : for Claude Code hooks, reports the files created during an answer
-  lang en|fr        : langue de claude-tools (anglais par défaut)	  lang en|fr        : claude-tools language (English by default)
+  lang en|fr        : langue de claude-browser (anglais par défaut)	  lang en|fr        : claude-browser language (English by default)
 Les conversations et historiques vont à la Corbeille ; les données temporaires sont supprimées directement.	Conversations and histories go to the Trash; temporary data is deleted directly.
 Seront mis à la Corbeille (données temporaires : supprimées directement) :	Will be moved to the Trash (temporary data: deleted directly):
 Conversation ouverte, gardée : %s. Ferme-la d'abord.	Open conversation, kept: %s. Close it first.
@@ -590,7 +590,7 @@ Puis redonne ta réponse complète, car seul ton dernier message est lu. Signale
 Réglages	Settings
 Option	Option
   --dry-run <cmd>   : simulation, rien n'est modifié	  --dry-run <cmd>   : simulation, nothing is changed
-  --version         : version de claude-tools	  --version         : claude-tools version
+  --version         : version de claude-browser	  --version         : claude-browser version
 oui	yes
 Langue : français	Language: English
 Confirmer ? (oui/non) 	Confirm? (yes/no)
@@ -637,13 +637,13 @@ EOF
 }
 
 # Chargé comme bibliothèque (tests) : les fonctions sont définies, rien n'est lancé
-if [ "${CLAUDE_TOOLS_LIB:-0}" = "1" ]; then
+if [ "${CLAUDE_BROWSER_LIB:-0}" = "1" ]; then
     # shellcheck disable=SC2317  # « exit » ne sert que si le fichier est lancé au lieu d'être chargé
     return 0 2>/dev/null || exit 0
 fi
 
 if [ "${1:-}" = "--version" ]; then
-    printf 'claude-tools %s\n' "$VERSION"
+    printf 'claude-browser %s\n' "$VERSION"
     exit 0
 fi
 

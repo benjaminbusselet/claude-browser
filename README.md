@@ -1,4 +1,4 @@
-# claude-tools
+# claude-browser
 
 **Manage Claude Code conversations from the terminal, without leftovers, in a single shell script.**
 
@@ -15,13 +15,13 @@
 | `controle debut\|fin` | For Claude Code hooks: makes Claude delete or report the files it created during an answer |
 | `lang en/fr` | Interface language (English by default) |
 
-Run `./claude-tools.sh -h` for the full list. Deleting a conversation also deletes its temporary folders and session data. An open conversation is never deleted.
+Run `./claude-browser.sh -h` for the full list. Deleting a conversation also deletes its temporary folders and session data. An open conversation is never deleted.
 
 ## Safety first
 
 - **Trash, not delete**: conversations and histories go to the Trash. Only temporary data is deleted directly.
 - **Confirmation**: every action lists what it will touch and asks before acting.
-- **Dry run**: `./claude-tools.sh --dry-run <command>` changes nothing.
+- **Dry run**: `./claude-browser.sh --dry-run <command>` changes nothing.
 - **Close Claude Code first**: a warning is shown if it seems to be running.
 
 ## Requirements
@@ -32,20 +32,20 @@ Run `./claude-tools.sh -h` for the full list. Deleting a conversation also delet
 ## Install
 
 ```sh
-git clone https://github.com/benjaminbusselet/claude-tools.git
-cd claude-tools
-./claude-tools.sh            # conversations
+git clone https://github.com/benjaminbusselet/claude-browser.git
+cd claude-browser
+./claude-browser.sh            # conversations
 ```
 
-Optional shortcut in `~/.zshrc`: `alias tools='/path/to/claude-tools/claude-tools.sh'`
+Optional shortcut in `~/.zshrc`: `alias browser='/path/to/claude-browser/claude-browser.sh'`
 
 Optional hooks in `~/.claude/settings.json`:
 
 ```json
 "hooks": {
-  "SessionStart":     [{"hooks": [{"type": "command", "command": "/path/to/claude-tools.sh traces --auto >/dev/null 2>&1 || true"}]}],
-  "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "/path/to/claude-tools.sh controle debut >/dev/null 2>&1 || true"}]}],
-  "Stop":             [{"hooks": [{"type": "command", "command": "/path/to/claude-tools.sh controle fin"}]}]
+  "SessionStart":     [{"hooks": [{"type": "command", "command": "/path/to/claude-browser.sh traces --auto >/dev/null 2>&1 || true"}]}],
+  "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "/path/to/claude-browser.sh controle debut >/dev/null 2>&1 || true"}]}],
+  "Stop":             [{"hooks": [{"type": "command", "command": "/path/to/claude-browser.sh controle fin"}]}]
 }
 ```
 
