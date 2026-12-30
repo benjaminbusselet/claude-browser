@@ -3,8 +3,6 @@
 #
 # Commands
 #   conv-list         : conversations, then resume or delete (same as without arguments)
-#   traces [--auto]   : delete leftovers without a conversation, after a day (--auto: no question)
-#   check start|end   : for Claude Code hooks, reports the files created during an answer
 # Settings
 #   lang en|fr        : claude-browser language (English by default)
 # Option
@@ -185,6 +183,16 @@ trash_item() {
     fi
 }
 
+# Deletes temporary data directly, moves anything else to the Trash
+erase_item() {
+    case "$1" in
+        "$TMP_DIR"/*|"$CLAUDE_DIR"/session-env/*|"$CLAUDE_DIR"/sessions/*|"$CLAUDE_DIR"/paste-cache/*|"$HOME"/.claude-empty-*|"$HOME"/.cache/gh/*)
+            if [ "$DRY_RUN" -eq 1 ]; then msg "[simulation] %s: deleted" "$1"
+            else rm -rf "$1" && count=$((count + 1)); fi ;;
+        *) trash_item "$1" ;;
+    esac
+}
+
 # Information shown before each command
 claude_notice() {
     local v
@@ -318,12 +326,13 @@ conv_menu() {
                 esac
             done
             [ ${#selected[@]} -gt 0 ] || { msg "Cancelled."; exit 0; }
-            msg "Conversations to delete: %s" "${#selected[@]}"
+            msg "Conversations to delete: %s (with leftovers of conversations already deleted)" "${#selected[@]}"
             confirm
             ASSUME_YES=1
             for cid in "${selected[@]}"; do
                 conv_one "$cid"
             done
+            leftovers
             ;;
         *) msg "Cancelled."; exit 0 ;;
     esac
@@ -355,7 +364,7 @@ conv_open() {
 }
 
 conv_one() {
-    local cid="$1" targets=() item agents=0 sub pid f
+    local cid="$1" targets=() item agents=0 sub pid f others
 
     # Expected format of a session id (keeps dangerous patterns out of rm)
     if ! [[ "$cid" =~ ^[0-9a-fA-F-]{8,}$ ]]; then
@@ -405,6 +414,12 @@ conv_one() {
     local hist=0
     if [ -f "$CLAUDE_DIR/history.jsonl" ]; then
         hist=$(grep -cE "\"sessionId\": ?\"$cid\"" "$CLAUDE_DIR/history.jsonl")
+        # Pasted texts that no other conversation uses
+        others=$(history_without "$cid" | paste_names)
+        while IFS= read -r item; do
+            f="$CLAUDE_DIR/paste-cache/$item.txt"
+            [ -f "$f" ] && ! grep -qxF "$item" <<< "$others" && targets+=("$f")
+        done < <(grep -E "\"sessionId\": ?\"$cid\"" "$CLAUDE_DIR/history.jsonl" | paste_names)
     fi
 
     if [ ${#targets[@]} -eq 0 ] && [ "$hist" -eq 0 ]; then
@@ -425,129 +440,107 @@ conv_one() {
     confirm
 
     for item in ${targets[@]+"${targets[@]}"}; do
-        case "$item" in
-            "$TMP_DIR"/*|"$CLAUDE_DIR"/session-env/*|"$CLAUDE_DIR"/sessions/*)
-                if [ "$DRY_RUN" -eq 1 ]; then msg "[simulation] %s: deleted" "$item"
-                else rm -rf "$item" && count=$((count + 1)); fi ;;
-            *) trash_item "$item" ;;
-        esac
+        erase_item "$item"
     done
 
-    # Removes the lines of this session from the history; the old history goes to the Trash
     if [ "$hist" -gt 0 ] && [ "$DRY_RUN" -eq 0 ]; then
-        grep -vE "\"sessionId\": ?\"$cid\"" "$CLAUDE_DIR/history.jsonl" > "$CLAUDE_DIR/history.jsonl.tmp" || true
-        trash_item "$CLAUDE_DIR/history.jsonl" && mv "$CLAUDE_DIR/history.jsonl.tmp" "$CLAUDE_DIR/history.jsonl"
-        rm -f "$CLAUDE_DIR/history.jsonl.tmp"
+        history_drop "$cid"
     fi
 }
 
-# --- traces ---------------------------------------------------------------
+# --- leftovers ------------------------------------------------------------
 
 # Does the conversation still exist? $1: id
 conv_exists() { [ -n "$(find "$CLAUDE_DIR/projects" -mindepth 2 -maxdepth 2 -name "$1.jsonl" -print 2>/dev/null | head -1)" ]; }
 
-# Leftovers that belong to no conversation, unused for a day.
-# Nothing used since an open conversation started is touched.
-traces() {
-    local f id start since keep="" targets=() item
-    case "${1:-}" in ""|--auto) ;; *) usage ;; esac
-    since=$(($(date +%s) - 86400))
-    while read -r id start; do
-        if [ "$id" = "?" ]; then msg "Unreadable open conversation: nothing deleted."; return 0; fi
-        [ "$start" -lt "$since" ] && since=$start
-    done < <(conv_open)
-    since=$(date -r "$since" "+%Y-%m-%d %H:%M:%S")
-    # Work folders of the conversations kept, one per line
-    for f in "$CLAUDE_DIR/projects"/*/*.jsonl; do
-        [ -f "$f" ] && keep="$keep$(conv_scratch "$(basename "$f" .jsonl)")"$'\n'
-    done
-    # No readable conversation: everything would look abandoned, so nothing is deleted
-    [ -n "$keep" ] || { msg "No conversations."; return 0; }
+# Prints the history without the lines of the conversations in $1 (one id per line)
+history_without() {
+    [ -f "$CLAUDE_DIR/history.jsonl" ] || return 0
+    [ -n "$1" ] || { cat "$CLAUDE_DIR/history.jsonl"; return 0; }
+    grep -vF -f <(sed -E 's/(.*)/"sessionId":"\1"/p; s/^"sessionId":/"sessionId": /' <<< "$1") "$CLAUDE_DIR/history.jsonl"
+    return 0
+}
 
+# Removes the lines of the conversations in $1 from the history; the old history goes to the Trash
+history_drop() {
+    local tmp="$CLAUDE_DIR/history.jsonl.tmp"
+    history_without "$1" > "$tmp"
+    trash_item "$CLAUDE_DIR/history.jsonl" && mv "$tmp" "$CLAUDE_DIR/history.jsonl"
+    rm -f "$tmp"
+}
+
+# Names of the pasted texts mentioned in the history lines received
+paste_names() { grep -oE '"contentHash": ?"[A-Za-z0-9_-]+"' | sed -E 's/.*"([^"]+)"$/\1/' | sort -u; }
+
+# Erases what deleted conversations left behind, empty .claude-empty-* folders and GitHub test logs.
+# Existing conversations are never touched, whatever their age. What cannot be linked to a
+# conversation is kept if it was used since the oldest open conversation started.
+leftovers() {
+    local item id start since="" open="" dead="" cited pasted targets=() uuid='^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
+    # Without this folder, every conversation would look deleted
+    [ -r "$CLAUDE_DIR/projects" ] || return 0
+    while read -r id start; do
+        if [ "$id" = "?" ]; then msg "Unreadable open conversation: leftovers kept."; return 0; fi
+        open="$open$id"$'\n'
+        if [ -z "$since" ] || [ "$start" -lt "$since" ]; then since=$start; fi
+    done < <(conv_open)
+    # One minute of margin: files may be created just before the recorded start
+    [ -z "$since" ] || since=$(date -r $((since - 60)) "+%Y-%m-%d %H:%M:%S")
+
+    is_dead() { ! grep -qxF "$1" <<< "$open" && ! conv_exists "$1"; }
+    in_use() { [ -n "$since" ] && [ -n "$(find "$1" -newermt "$since" -print 2>/dev/null | head -1)" ]; }
+
+    # Data named after a conversation
     while IFS= read -r -d '' item; do
-        conv_exists "$(basename "$item")" && continue
-        grep -qxF "$item" <<< "$keep" && continue
-        [ -z "$(find "$item" -newermt "$since" -print 2>/dev/null | head -1)" ] && targets+=("$item")
-    done < <(find "$TMP_DIR" -mindepth 2 -maxdepth 2 -type d -print0 2>/dev/null
-             find "$CLAUDE_DIR/session-env" "$CLAUDE_DIR/file-history" -mindepth 1 -maxdepth 1 -type d -name "*-*-*-*-*" -print0 2>/dev/null)
-    # Pasted texts no longer mentioned in the history
+        [[ $(basename "$item") =~ $uuid ]] || continue
+        is_dead "${BASH_REMATCH[0]}" && targets+=("$item")
+    done < <(find "$CLAUDE_DIR/projects" "$TMP_DIR" -mindepth 2 -maxdepth 2 -type d -print0 2>/dev/null
+             for item in $SESSION_SUBDIRS; do find "$CLAUDE_DIR/$item" -mindepth 1 -maxdepth 1 -print0 2>/dev/null; done)
+    # Records of closed processes
+    for item in "$CLAUDE_DIR/sessions"/*.json; do
+        [ -f "$item" ] || continue
+        id=$(sed -nE 's/.*"sessionId": ?"([0-9a-fA-F-]+)".*/\1/p' "$item" | head -1)
+        [ -n "$id" ] && is_dead "$id" && targets+=("${item%.json}".*)
+    done
+    # Other temporary folders: kept if any existing conversation mentions them
+    cited=$(grep -rhoE "$TMP_DIR/s/[0-9]+" "$CLAUDE_DIR/projects" --include='*.jsonl' 2>/dev/null | sort -u)
     while IFS= read -r -d '' item; do
-        grep -qF "$(basename "$item" .txt)" "$CLAUDE_DIR/history.jsonl" 2>/dev/null || targets+=("$item")
-    done < <(find "$CLAUDE_DIR/paste-cache" -mindepth 1 -maxdepth 1 -type f -name "*.txt" ! -newermt "$since" -print0 2>/dev/null)
+        [[ $(basename "$item") =~ $uuid ]] && continue
+        grep -qxF "$item" <<< "$cited" && continue
+        in_use "$item" || targets+=("$item")
+    done < <(find "$TMP_DIR" -mindepth 2 -maxdepth 2 -type d -print0 2>/dev/null)
+    # History lines, then pasted texts that the remaining lines do not mention
+    if [ -f "$CLAUDE_DIR/history.jsonl" ]; then
+        while IFS= read -r id; do
+            is_dead "$id" && dead="$dead$id"$'\n'
+        done < <(sed -nE 's/.*"sessionId": ?"([0-9a-fA-F-]{8,})".*/\1/p' "$CLAUDE_DIR/history.jsonl" | sort -u)
+        dead=${dead%$'\n'}
+        pasted=$(history_without "$dead" | paste_names)
+        while IFS= read -r -d '' item; do
+            grep -qxF "$(basename "$item" .txt)" <<< "$pasted" && continue
+            in_use "$item" || targets+=("$item")
+        done < <(find "$CLAUDE_DIR/paste-cache" -mindepth 1 -maxdepth 1 -type f -name "*.txt" -print0 2>/dev/null)
+    fi
     # Empty folders left in the home folder: a single file inside, and they are kept
     while IFS= read -r -d '' item; do
-        [ -z "$(find "$item" \( ! -type d -o -newermt "$since" \) -print 2>/dev/null | head -1)" ] && targets+=("$item")
+        [ -z "$(find "$item" ! -type d -print 2>/dev/null | head -1)" ] || continue
+        in_use "$item" || targets+=("$item")
     done < <(find "$HOME" -mindepth 1 -maxdepth 1 -type d -name ".claude-empty-*" -print0 2>/dev/null)
     # Test logs downloaded by gh, which fetches them again if needed
     while IFS= read -r -d '' item; do
         targets+=("$item")
     done < <(find "$HOME/.cache/gh" -mindepth 1 -maxdepth 1 -type f -name "run-log-*.zip" -print0 2>/dev/null)
 
-    [ ${#targets[@]} -gt 0 ] || { msg "No leftovers."; return 0; }
-    msg "Will be deleted permanently:"
-    printf '  - %s\n' "${targets[@]}"
-    [ "$DRY_RUN" -eq 1 ] && { msg "Simulation mode: nothing will be changed."; return 0; }
-    [ "${1:-}" = "--auto" ] || confirm
-    for item in "${targets[@]}"; do
-        case "$item" in
-            "$HOME"/.claude-empty-*) find "$item" -type d -empty -delete ;;
-            *) rm -rf "$item" ;;
-        esac && count=$((count + 1))
+    [ ${#targets[@]} -gt 0 ] || [ -n "$dead" ] || return 0
+    msg "Leftovers (conversation data: to the Trash; temporary data: deleted directly):"
+    for item in ${targets[@]+"${targets[@]}"}; do
+        echo "  - ${item/#"$HOME"/~}"
     done
-}
-
-# --- check ----------------------------------------------------------------
-
-# Items in the folders where a command may leave files. $1: folder of the conversation.
-# Desktop, Documents and Downloads are left out: macOS would ask for permission.
-watched() {
-    local d repo parent
-    for d in "$HOME" "$HOME/Applications" "$HOME/.config" "$HOME/.cache" "$HOME/.cache/gh" "$HOME/Library/Caches" \
-             "$HOME/Library/Application Support" "$HOME/Library/Preferences" "$HOME/Library/LaunchAgents"; do
-        find "$d" -mindepth 1 -maxdepth 1 2>/dev/null
+    [ -z "$dead" ] || msg "  - history.jsonl: %s line(s)" "$(($(wc -l < "$CLAUDE_DIR/history.jsonl") - $(history_without "$dead" | wc -l)))"
+    for item in ${targets[@]+"${targets[@]}"}; do
+        erase_item "$item"
     done
-    case "$1" in "$HOME"/?*) ;; *) return 0 ;; esac
-    # Project of the conversation and neighbouring projects: files unknown to git
-    parent=$(dirname "$1")
-    case "$parent" in
-        "$HOME"|"$HOME/Desktop"|"$HOME/Documents"|"$HOME/Downloads") parent="" ;;
-        *) find "$parent" -mindepth 1 -maxdepth 1 2>/dev/null ;;
-    esac
-    repo=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || find "$1" -mindepth 1 -maxdepth 2 2>/dev/null
-    { echo "$repo"; [ -n "$parent" ] && find "$parent" -mindepth 2 -maxdepth 2 -name .git 2>/dev/null | sed 's|/\.git$||'; } | sort -u \
-        | while IFS= read -r d; do
-            [ -n "$d" ] || continue
-            git -C "$d" -c core.quotepath=off status --porcelain --ignored 2>/dev/null | sed -nE "s|^(\?\?\|!!) |$d/|p"
-        done
-}
-
-# Called by Claude Code (JSON input). start: records what exists; end: code 2 if items appeared,
-# which makes Claude delete or report them before finishing.
-check() {
-    local json id cwd dir new
-    json=$(cat)
-    id=$(sed -nE 's/.*"session_id": ?"([0-9a-fA-F-]{8,})".*/\1/p' <<< "$json" | head -1)
-    cwd=$(sed -nE 's/.*"cwd": ?"([^"]*)".*/\1/p' <<< "$json" | head -1)
-    [ -n "$id" ] || return 0
-    dir="$TMP_DIR/check/$id"
-    case "${1:-}" in
-        start) (umask 077; mkdir -p "$dir" && watched "$cwd" | LC_ALL=C sort -u > "$dir/before") ;;
-        end)
-            # Already reported once for this answer, or unknown start: do not insist
-            grep -qE '"stop_hook_active": ?true' <<< "$json" && return 0
-            [ -f "$dir/before" ] || return 0
-            # Files that macOS and Claude Code keep creating again
-            new=$(watched "$cwd" | LC_ALL=C sort -u | LC_ALL=C comm -13 "$dir/before" - \
-                | grep -vE '/\.DS_Store$|/\.claude\.json[^/]*$|/\.zsh_[^/]*$|/Preferences/[^/]*\.plist\.[A-Za-z0-9]+$|/Library/[^/]+/com\.apple\.([^p]|p[^y])')
-            [ -n "$new" ] || return 0
-            { msg "New items since the start of this answer:"
-              printf '  - %s\n' "${new//$'\n'/$'\n'  - }"
-              msg "Check where each one comes from. Delete those you created and no longer need; leave those of other programs alone."
-              msg "Then give your full answer again, because only your last message is read. Mention the files you leave."
-            } >&2
-            exit 2 ;;
-        *) usage ;;
-    esac
+    if [ -n "$dead" ] && [ "$DRY_RUN" -eq 0 ]; then history_drop "$dead"; fi
 }
 
 # --- startup --------------------------------------------------------------
@@ -559,8 +552,6 @@ run() {
             [ -d "$CLAUDE_DIR" ] || { msg "Folder not found: %s" "$CLAUDE_DIR"; exit 1; }
             warn_running
             conv_menu ;;
-        traces) traces "${2:-}" ;;
-        check) check "${2:-}"; return 0 ;;
         lang) lang_run "${2:-}" ;;
         *) usage ;;
     esac
@@ -578,15 +569,10 @@ i18n_catalog() {
 claude-browser: Claude Code conversations. Without arguments: list, then resume or delete.	claude-browser : conversations de Claude Code. Sans argument : liste, puis reprise ou suppression.
 Commands	Commandes
   conv-list         : conversations, then resume or delete (same as without arguments)	  conv-list         : conversations, puis reprise ou suppression (comme sans argument)
-  traces [--auto]   : delete leftovers without a conversation, after a day (--auto: no question)	  traces [--auto]   : efface les restes sans conversation, après un jour (--auto : sans question)
-  check start|end   : for Claude Code hooks, reports the files created during an answer	  check start|end   : pour les hooks de Claude Code, signale les fichiers créés pendant une réponse
   lang en|fr        : claude-browser language (English by default)	  lang en|fr        : langue de claude-browser (anglais par défaut)
 Conversations and histories go to the Trash; temporary data is deleted directly.	Les conversations et historiques vont à la Corbeille ; les données temporaires sont supprimées directement.
 Will be moved to the Trash (temporary data: deleted directly):	Seront mis à la Corbeille (données temporaires : supprimées directement) :
 Open conversation, kept: %s. Close it first.	Conversation ouverte, gardée : %s. Ferme-la d'abord.
-New items since the start of this answer:	Nouveaux éléments depuis le début de cette réponse :
-Check where each one comes from. Delete those you created and no longer need; leave those of other programs alone.	Vérifie l'origine de chacun. Efface ceux que tu as créés et qui ne servent plus ; ne touche pas à ceux d'un autre programme.
-Then give your full answer again, because only your last message is read. Mention the files you leave.	Puis redonne ta réponse complète, car seul ton dernier message est lu. Signale-y les fichiers que tu laisses.
 Settings	Réglages
 Option	Option
   --dry-run <cmd>   : simulation, nothing is changed	  --dry-run <cmd>   : simulation, rien n'est modifié
@@ -619,15 +605,14 @@ Resume in which folder? No. or path (empty = %s): 	Reprendre dans quel dossier ?
 Already exists: %s	Existe déjà : %s
 [simulation] %s -> %s	[simulation] %s -> %s
 Conversation moved to: %s	Conversation déplacée vers : %s
-Conversations to delete: %s	Conversations à supprimer : %s
+Conversations to delete: %s (with leftovers of conversations already deleted)	Conversations à supprimer : %s (avec les restes de conversations déjà supprimées)
+Leftovers (conversation data: to the Trash; temporary data: deleted directly):	Restes (données de conversation : à la Corbeille ; données temporaires : supprimées directement) :
 Invalid id: %s	Id invalide : %s
 No conversation found for: %s	Aucune conversation trouvée pour : %s
 Conversation: %s	Conversation : %s
   - subagents: %s	  - sous-agents : %s
   - history.jsonl: %s line(s)	  - history.jsonl : %s ligne(s)
-Unreadable open conversation: nothing deleted.	Conversation ouverte illisible : rien effacé.
-No leftovers.	Aucune trace.
-Will be deleted permanently:	Seront effacés définitivement :
+Unreadable open conversation: leftovers kept.	Conversation ouverte illisible : restes gardés.
 Done.	Terminé.
 Done (1 item processed).	Terminé (1 élément traité).
 Done (%s items processed).	Terminé (%s éléments traités).

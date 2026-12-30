@@ -11,11 +11,17 @@
 | Command | Action |
 |---|---|
 | `conv-list` | Lists conversations (date, project, summary), then resumes one or deletes some. Same as without arguments |
-| `traces` | Deletes leftovers that belong to no conversation, after a day: temporary folders, session data, empty `~/.claude-empty-*` folders, GitHub test logs. `--auto`: no question |
-| `check start\|end` | For Claude Code hooks: makes Claude delete or report the files it created during an answer |
 | `lang en/fr` | Interface language (English by default) |
 
-Run `./claude-browser.sh -h` for the full list. Deleting a conversation also deletes its temporary folders and session data. An open conversation is never deleted.
+Run `./claude-browser.sh -h` for the full list.
+
+Deleting a conversation also erases:
+
+- its temporary folders, session data and pasted texts;
+- what conversations already deleted left behind;
+- empty `~/.claude-empty-*` folders and GitHub test logs.
+
+Other existing conversations are never touched, whatever their age. An open conversation is never deleted.
 
 ## Safety first
 
@@ -38,16 +44,6 @@ cd claude-browser
 ```
 
 Optional shortcut in `~/.zshrc`: `alias browser='/path/to/claude-browser/claude-browser.sh'`
-
-Optional hooks in `~/.claude/settings.json`:
-
-```json
-"hooks": {
-  "SessionStart":     [{"hooks": [{"type": "command", "command": "/path/to/claude-browser.sh traces --auto >/dev/null 2>&1 || true"}]}],
-  "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "/path/to/claude-browser.sh check start >/dev/null 2>&1 || true"}]}],
-  "Stop":             [{"hooks": [{"type": "command", "command": "/path/to/claude-browser.sh check end"}]}]
-}
-```
 
 ## Known limitations
 

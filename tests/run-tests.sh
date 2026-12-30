@@ -144,69 +144,77 @@ check "nothing left under the name of the conversation" test -z "$(find "$C" "$T
 check "work folder deleted, the one of the other kept" test ! -e "$S/33" -a -d "$S/22"
 check "other conversation untouched" test -e "$C/projects/-p/$OTHER.jsonl" -a -d "$C/session-env/$OTHER" -a -d "$T/tmpc/-p/$OTHER"
 check "invalid id: refused" grep -q "Invalid id" <<< "$(delete ../x)"
-for cmd in "conv --all" claude-cache; do
+for cmd in "conv --all" claude-cache "traces --auto" "check end"; do
     # shellcheck disable=SC2086  # split on purpose
-    run $cmd <<< "yes" >/dev/null
-    check "command removed: $cmd" test -e "$C/projects/-p/$OTHER.jsonl"
+    out=$(run $cmd <<< "yes")
+    check "command removed: $cmd" grep -q "^Commands" <<< "$out"
 done
 end_home
 
-echo "5. Leftovers"
-new_home
-C="$T/.claude"; S="$T/tmpc/s"; DEAD=cccccccc-3333-4333-8333-cccccccccccc
-fake_conv "$ID"
-printf '%s\n' "$S/33/scratchpad" "$S/11/scratchpad" >> "$C/projects/-p/$ID.jsonl"
-mkdir -p "$S/11/scratchpad" "$S/22/scratchpad" "$S/33/scratchpad" "$T/tmpc/-p/$ID" "$T/tmpc/-p/$DEAD" "$C/session-env/$ID" "$C/session-env/$DEAD" \
-    "$C/file-history/$DEAD" "$C/paste-cache" "$C/sessions" "$T/.claude-empty-void/shell" "$T/.claude-empty-full" "$T/.cache/gh/1a" "$T/personal"
-touch "$S/22/scratchpad/recent" "$C/paste-cache/cited.txt" "$C/paste-cache/forgotten.txt" "$T/.claude-empty-full/x" "$T/.cache/gh/run-log-1-2.zip" "$T/personal/x"
-echo '{"contentHash":"cited"}' >> "$C/history.jsonl"
-find "$T" ! -name recent -exec touch -t 202001010000 {} +
-run --dry-run traces >/dev/null
-check "dry run: leftovers kept" test -d "$S/11"
-echo no | run traces >/dev/null
-check "answer 'no': leftovers kept" test -d "$S/11"
-printf '{"pid":%s}' "$$" > "$C/sessions/$$.json"
-run traces --auto >/dev/null
-check "unreadable open conversation: nothing deleted" test -d "$S/11"
-printf '{"pid":%s,"sessionId":"x-1","startedAt":1500000000000}' "$$" > "$C/sessions/$$.json"
-run traces --auto >/dev/null
-check "used since a conversation was opened: kept" test -d "$S/11"
-rm "$C/sessions/$$.json"
-mv "$C/projects" "$C/elsewhere"
-run traces --auto >/dev/null
-check "no readable conversation: nothing deleted" test -d "$S/11"
-mv "$C/elsewhere" "$C/projects"
-run traces --auto >/dev/null
-check "work folder without a conversation: deleted" test ! -e "$S/11"
-check "recently used folder: kept" test -e "$S/22/scratchpad/recent"
-check "conversation kept: its folders stay" test -d "$S/33" -a -d "$T/tmpc/-p/$ID" -a -d "$C/session-env/$ID" -a -e "$C/projects/-p/$ID.jsonl"
-check "conversation gone: its leftovers are deleted" test -z "$(find "$C" "$T/tmpc" -name "$DEAD")"
-check "pasted text: deleted once no longer mentioned" test -e "$C/paste-cache/cited.txt" -a ! -e "$C/paste-cache/forgotten.txt"
-check ".claude-empty: empty deleted, not empty kept" test ! -e "$T/.claude-empty-void" -a -e "$T/.claude-empty-full/x"
-check "GitHub log deleted, rest of the cache kept" test ! -e "$T/.cache/gh/run-log-1-2.zip" -a -d "$T/.cache/gh/1a"
-check "other folders untouched" test -e "$T/personal/x"
-end_home
+echo "5. Four conversations: deleted, old, open, already gone"
+if command -v jq >/dev/null; then
+    new_home
+    C="$T/.claude"; S="$T/tmpc/s"
+    OLD=$OTHER; OPEN=dddddddd-4444-4444-8444-dddddddddddd; GONE=cccccccc-3333-4333-8333-cccccccccccc
+    # Every kind of file of a conversation: $1 id, $2 number of its work folder
+    full_conv() {
+        fake_conv "$1"
+        mkdir -p "$S/$2/scratchpad" "$T/tmpc/-p/$1/tasks" "$C/session-env/$1" "$C/file-history/$1" "$C/todos" "$C/paste-cache" "$C/sessions"
+        touch "$S/$2/scratchpad/x" "$C/todos/$1-agent-$1.json" "$C/paste-cache/paste$2.txt"
+        printf '{"type":"system","content":"%s"}\n' "$S/$2/scratchpad" >> "$C/projects/-p/$1.jsonl"
+        printf '{"display":"x","pastedContents":{"1":{"contentHash":"paste%s"},"2":{"contentHash":"shared"}},"sessionId":"%s"}\n' "$2" "$1" >> "$C/history.jsonl"
+    }
+    # Files and contents of a conversation, to compare before and after
+    state() {
+        find "$C" "$T/tmpc" \( -path "*$1*" -o -path "$S/$2*" -o -name "paste$2.txt" -o -name shared.txt \) -exec ls -ldT {} + | sort
+        cat "$C/projects/-p/$1.jsonl"; grep "$1" "$C/history.jsonl"
+    }
+    full_conv "$ID" 11; full_conv "$OLD" 22; full_conv "$OPEN" 33; full_conv "$GONE" 44
+    rm "$C/projects/-p/$GONE.jsonl"
+    # A second work folder, mentioned later in the old conversation (resumed one)
+    mkdir -p "$S/23/scratchpad"; printf '%s\n' "$S/23/scratchpad" >> "$C/projects/-p/$OLD.jsonl"
+    mkdir -p "$S/55/scratchpad" "$S/66/scratchpad" "$T/.claude-empty-void/shell" "$T/.claude-empty-full" "$T/.cache/gh/1a" "$T/personal" "$C/projects/-p/memory"
+    touch "$C/paste-cache/shared.txt" "$C/paste-cache/forgotten.txt" "$T/.claude-empty-full/x" "$T/.cache/gh/run-log-1-2.zip" "$T/personal/x"
+    printf '{"pid":999999,"sessionId":"%s","startedAt":1}' "$GONE" > "$C/sessions/999999.json"
+    find "$T" -exec touch -t 202001010000 {} +
+    # Being used by the open conversation, not mentioned anywhere yet
+    touch "$S/66/scratchpad/recent" "$C/paste-cache/recent.txt"
+    printf '{"pid":%s,"sessionId":"%s","startedAt":%s000}' "$$" "$OPEN" "$(date +%s)" > "$C/sessions/$$.json"
+    del_id() { n=$(run conv-list < /dev/null | awk -v id="$1" 'index($0, id) { print $1; exit }'); printf 'd %s\n%s\n' "$n" "$2" | run ${3:+"$3"} conv-list; }
+    all() { find "$T" -exec ls -ldT {} + | sort; }
 
-echo "6. Checking files created during an answer"
-new_home
-T=$(cd "$T" && pwd -P)
-mkdir -p "$T/dev/a" "$T/dev/b" "$T/Library/Caches" "$T/Library/Preferences"
-git -C "$T/dev/a" init -q; git -C "$T/dev/b" init -q; echo "ignore/" > "$T/dev/a/.gitignore"
-J="{\"session_id\":\"$ID\",\"cwd\":\"$T/dev/a\",\"stop_hook_active\":false}"
-run check end <<< "$J"; check "unknown start: nothing reported" test $? -eq 0
-run check start <<< "$J"
-out=$(run check end <<< "$J"); check "nothing new: nothing reported" test $? -eq 0 -a -z "$out"
-mkdir -p "$T/dev/a/ignore" "$T/Library/Caches/com.apple.python" "$T/Library/Caches/com.apple.other"
-touch "$T/laissé" "$T/dev/a/try.txt" "$T/dev/a/ignore/x" "$T/dev/b/neighbour" "$T/.claude.json.tmp" "$T/Library/Preferences/x.plist.AbC123"
-out=$(run check end <<< "$J"); check "new files: Claude must go on (code 2)" test $? -eq 2
-for f in laissé dev/a/try.txt dev/a/ignore/ dev/b/neighbour Library/Caches/com.apple.python; do
-    check "reported: $f" grep -qxF "  - $T/$f" <<< "$out"
-done
-check "usual files of macOS and Claude Code: not reported" test "$(grep -c '^  - ' <<< "$out")" -eq 5
-run check end <<< "${J/false/true}" >/dev/null; check "already reported: no loop" test $? -eq 0
-end_home
+    old1=$(state "$OLD" 22); open1=$(state "$OPEN" 33); all1=$(all)
+    del_id "$ID" yes --dry-run >/dev/null
+    check "dry run: nothing changed" test "$all1" = "$(all)"
+    del_id "$ID" no >/dev/null
+    check "answer 'no': nothing changed" test "$all1" = "$(all)"
+    mv "$C/sessions/$$.json" "$T/record"; printf '{"pid":%s}' "$$" > "$C/sessions/$$.json"
+    out=$(HOME="$T" CLAUDE_CONFIG_DIR="$C" TMPDIR_CLAUDE="$T/tmpc" CLAUDE_BROWSER_LIB=1 TOOLS_LANG=en bash -c "source '$SCRIPT'; leftovers" 2>&1)
+    check "unreadable open conversation: leftovers kept" test -d "$S/44" -a -n "$out"
+    mv "$T/record" "$C/sessions/$$.json"
+    del_id "$ID" yes >/dev/null
+    for id in "deleted $ID 11" "already gone $GONE 44"; do
+        num=${id##* }; id=${id% *}; name=${id% *}; id=${id##* }
+        check "$name: nothing left" test -z "$(find "$C" "$T/tmpc" -name "*$id*")$(grep -rl "$id" "$C")"
+        check "$name: work folder and pasted text deleted" test ! -e "$S/$num" -a ! -e "$C/paste-cache/paste$num.txt"
+    done
+    check "deleted: transcript in the Trash" test -e "$T/.Trash/$ID.jsonl"
+    check "already gone: process record deleted" test ! -e "$C/sessions/999999.json"
+    check "old: nothing changed" test "$old1" = "$(state "$OLD" 22)" -a -d "$S/23"
+    check "open: nothing changed" test "$open1" = "$(state "$OPEN" 33)" -a -e "$C/sessions/$$.json"
+    check "pasted text shared with another conversation: kept" test -e "$C/paste-cache/shared.txt"
+    check "files being used by an open conversation: kept" test -e "$S/66/scratchpad/recent" -a -e "$C/paste-cache/recent.txt"
+    check "files without a conversation: deleted" test ! -e "$S/55" -a ! -e "$C/paste-cache/forgotten.txt"
+    check ".claude-empty: empty deleted, not empty kept" test ! -e "$T/.claude-empty-void" -a -e "$T/.claude-empty-full/x"
+    check "GitHub log deleted, rest of the cache kept" test ! -e "$T/.cache/gh/run-log-1-2.zip" -a -d "$T/.cache/gh/1a"
+    check "other folders untouched" test -e "$T/personal/x" -a -d "$C/projects/-p/memory"
+    check "open conversation: refused from the list" grep -q "Open conversation, kept" <<< "$(del_id "$OPEN" yes)"
+    end_home
+else
+    echo "  (jq missing: skipped)"
+fi
 
-echo "7. Without Claude Code"
+echo "6. Without Claude Code"
 new_home
 rm -rf "$T/.claude"
 check "missing folder reported" grep -q "Folder not found" <<< "$(run conv-list)"
