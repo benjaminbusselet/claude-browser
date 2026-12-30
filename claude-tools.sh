@@ -1,13 +1,12 @@
 #!/bin/bash
-# claude-tools : conversations et caches de Claude Code. Sans argument : menu au clavier.
+# claude-tools : conversations de Claude Code. Sans argument : liste, puis reprise ou suppression.
 #
-# Commandes (à lancer avec Claude Code fermé, sauf traces)
-#   conv-list         : conversations, puis reprise ou mise à la Corbeille
-#   conv --all        : toutes les conversations à la Corbeille
-#   claude-cache      : vide cache/, debug/, backups/ et le dossier temporaire de Claude Code
-#   traces [--auto]   : efface les fichiers temporaires inactifs depuis un jour (--auto : sans question)
+# Commandes
+#   conv-list         : conversations, puis reprise ou suppression (comme sans argument)
+#   traces [--auto]   : efface les restes sans conversation, après un jour (--auto : sans question)
+#   controle debut|fin : pour les hooks de Claude Code, signale les fichiers créés pendant une réponse
 # Réglages
-#   lang [en|fr]      : langue de claude-tools (anglais par défaut)
+#   lang en|fr        : langue de claude-tools (anglais par défaut)
 # Option
 #   --dry-run <cmd>   : simulation, rien n'est modifié
 #   --version         : version de claude-tools
@@ -22,8 +21,7 @@ APP_ID="io.github.benjaminbusselet.claude-tools"
 
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 TMP_DIR="${TMPDIR_CLAUDE:-/private/tmp/claude-$(id -u)}"
-SESSION_SUBDIRS="file-history session-env sessions shell-snapshots todos paste-cache plans"
-CACHE_SUBDIRS="cache debug backups"
+SESSION_SUBDIRS="file-history session-env todos plans"
 TOOLS_DATA="$HOME/Library/Application Support/$APP_ID"
 # Version de Claude Code avec laquelle l'organisation de ~/.claude a été vérifiée
 CLAUDE_TESTED="2.1.323"
@@ -123,11 +121,6 @@ lang_run() {
             printf '%s\n' "$1" > "$TOOLS_DATA/lang"
             TOOLS_LANG="$1"
             count=$((count + 1)) ;;
-        "")
-            MS_LABELS=("English" "Français")
-            menu_select || return 0
-            if [ "$MS_CHOICE" -eq 0 ]; then lang_run en; else lang_run fr; fi
-            return 0 ;;
         *) usage ;;
     esac
     msg "Langue : français"
@@ -152,16 +145,6 @@ warn_running() {
     if pgrep -fl "claude" | grep -v "$0" | grep -qv grep; then
         msg "Attention : un processus Claude Code semble actif. Ferme-le avant de continuer."
     fi
-}
-
-# Vide le contenu d'un dossier sans supprimer le dossier lui-même
-empty_dir() {
-    [ -d "$1" ] || return 0
-    if [ "$DRY_RUN" -eq 1 ]; then
-        msg "[simulation] %s : vidé" "$1"
-        return 0
-    fi
-    find "$1" -mindepth 1 -maxdepth 1 -exec rm -rf {} + && count=$((count + 1))
 }
 
 # Quitte si un numéro de la saisie ($1) n'est pas entre 1 et le maximum ($2)
@@ -202,15 +185,6 @@ trash_item() {
     fi
 }
 
-# Met à la Corbeille le contenu d'un dossier, sans le dossier lui-même
-trash_contents() {
-    local item
-    [ -d "$1" ] || return 0
-    while IFS= read -r -d '' item; do
-        trash_item "$item"
-    done < <(find "$1" -mindepth 1 -maxdepth 1 -print0)
-}
-
 # Message d'information affiché avant chaque commande
 claude_notice() {
     local v
@@ -219,7 +193,7 @@ claude_notice() {
     if [ -n "$v" ] && [ "$v" != "$CLAUDE_TESTED" ]; then
         msg "Attention : ta version est %s. Si elle a changé cette organisation, des fichiers pourraient être mal visés." "$v"
     fi
-    msg "Les conversations et historiques vont à la Corbeille ; les caches sont supprimés directement."
+    msg "Les conversations et historiques vont à la Corbeille ; les données temporaires sont supprimées directement."
     [ "$DRY_RUN" -eq 1 ] && msg "Mode simulation : rien ne sera modifié."
     return 0
 }
@@ -355,27 +329,6 @@ conv_menu() {
     esac
 }
 
-conv_all() {
-    local sub
-    msg "Dossier : %s" "$CLAUDE_DIR"
-    msg "Seront mis à la Corbeille :"
-    msg "  - projects/* : dossiers de projet complets (memory/ compris)"
-    echo "  - $SESSION_SUBDIRS"
-    msg "  - history.jsonl"
-    confirm
-
-    # Dossiers de projet complets (transcripts, sessions, memory/)
-    trash_contents "$CLAUDE_DIR/projects"
-
-    # Données annexes des sessions
-    for sub in $SESSION_SUBDIRS; do
-        trash_contents "$CLAUDE_DIR/$sub"
-    done
-
-    # Historique des prompts
-    [ -f "$CLAUDE_DIR/history.jsonl" ] && trash_item "$CLAUDE_DIR/history.jsonl"
-}
-
 # Dossier de travail temporaire d'une conversation : $TMP_DIR/s/<numéro>. Le numéro n'est écrit que dans la
 # conversation ; seule la première mention compte, les suivantes peuvent parler d'une autre conversation.
 conv_scratch() {
@@ -388,6 +341,19 @@ conv_scratch() {
     return 0
 }
 
+# Une ligne « id début » par conversation ouverte ; « ? » si une fiche est illisible
+conv_open() {
+    local f pid start id
+    for f in "$CLAUDE_DIR/sessions"/*.json; do
+        [ -f "$f" ] || continue
+        pid=$(basename "$f" .json)
+        if ! [[ "$pid" =~ ^[0-9]+$ ]] || ! kill -0 "$pid" 2>/dev/null; then continue; fi
+        start=$(sed -nE 's/.*"startedAt": ?([0-9]{10})[0-9]{3}.*/\1/p' "$f" | head -1)
+        id=$(sed -nE 's/.*"sessionId": ?"([0-9a-fA-F-]+)".*/\1/p' "$f" | head -1)
+        if [ -n "$start" ] && [ -n "$id" ]; then echo "$id $start"; else echo "?"; fi
+    done
+}
+
 conv_one() {
     local cid="$1" targets=() item agents=0 sub pid f
 
@@ -395,6 +361,10 @@ conv_one() {
     if ! [[ "$cid" =~ ^[0-9a-fA-F-]{8,}$ ]]; then
         msg "Id invalide : %s" "$cid"
         exit 1
+    fi
+    if conv_open | grep -qE "^($cid |\?)"; then
+        msg "Conversation ouverte, gardée : %s. Ferme-la d'abord." "$cid"
+        return 0
     fi
 
     # Transcript principal et dossier de la conversation (sous-agents compris)
@@ -443,7 +413,7 @@ conv_one() {
     fi
 
     msg "Conversation : %s" "$cid"
-    msg "Seront mis à la Corbeille (dossier temporaire : supprimé directement) :"
+    msg "Seront mis à la Corbeille (données temporaires : supprimées directement) :"
     for item in ${targets[@]+"${targets[@]}"}; do
         echo "  - ${item#"$CLAUDE_DIR"/}"
         if [ -d "$item" ]; then
@@ -456,7 +426,7 @@ conv_one() {
 
     for item in ${targets[@]+"${targets[@]}"}; do
         case "$item" in
-            "$TMP_DIR"/*)
+            "$TMP_DIR"/*|"$CLAUDE_DIR"/session-env/*|"$CLAUDE_DIR"/sessions/*)
                 if [ "$DRY_RUN" -eq 1 ]; then msg "[simulation] %s : supprimé" "$item"
                 else rm -rf "$item" && count=$((count + 1)); fi ;;
             *) trash_item "$item" ;;
@@ -471,50 +441,39 @@ conv_one() {
     fi
 }
 
-# --- caches ---------------------------------------------------------------
-
-claude_cache() {
-    local sub
-    msg "Seront vidés définitivement (caches, recréés par Claude Code) :"
-    for sub in $CACHE_SUBDIRS; do
-        echo "  - $CLAUDE_DIR/$sub"
-    done
-    echo "  - $TMP_DIR"
-    confirm
-
-    for sub in $CACHE_SUBDIRS; do
-        empty_dir "$CLAUDE_DIR/$sub"
-    done
-    empty_dir "$TMP_DIR"
-}
-
 # --- traces ---------------------------------------------------------------
 
-# Fichiers temporaires laissés par Claude Code. Ceux des conversations ouvertes sont gardés.
+# Conversation qui existe encore : $1 id
+conv_exists() { [ -n "$(find "$CLAUDE_DIR/projects" -mindepth 2 -maxdepth 2 -name "$1.jsonl" -print 2>/dev/null | head -1)" ]; }
+
+# Restes qui n'appartiennent à aucune conversation, inutilisés depuis un jour.
+# Rien de ce qui a servi depuis le lancement d'une conversation ouverte n'est touché.
 traces() {
-    local f pid id since start keep=() targets=() item
+    local f id start since keep="" targets=() item
     case "${1:-}" in ""|--auto) ;; *) usage ;; esac
     since=$(($(date +%s) - 86400))
-    # Conversations ouvertes : rien de ce qui a servi depuis leur lancement n'est touché
-    for f in "$CLAUDE_DIR/sessions"/*.json; do
-        [ -f "$f" ] || continue
-        pid=$(basename "$f" .json)
-        if ! [[ "$pid" =~ ^[0-9]+$ ]] || ! kill -0 "$pid" 2>/dev/null; then continue; fi
-        start=$(sed -nE 's/.*"startedAt": ?([0-9]{10})[0-9]{3}.*/\1/p' "$f" | head -1)
-        id=$(sed -nE 's/.*"sessionId": ?"([0-9a-fA-F-]+)".*/\1/p' "$f" | head -1)
-        # Conversation ouverte illisible : ne rien effacer
-        if [ -z "$start" ] || [ -z "$id" ]; then msg "Conversation ouverte illisible : rien effacé."; return 0; fi
+    while read -r id start; do
+        if [ "$id" = "?" ]; then msg "Conversation ouverte illisible : rien effacé."; return 0; fi
         [ "$start" -lt "$since" ] && since=$start
-        keep+=("/$id" "$(conv_scratch "$id")")
-    done
+    done < <(conv_open)
     since=$(date -r "$since" "+%Y-%m-%d %H:%M:%S")
+    # Dossiers de travail des conversations gardées, un par ligne
+    for f in "$CLAUDE_DIR/projects"/*/*.jsonl; do
+        [ -f "$f" ] && keep="$keep$(conv_scratch "$(basename "$f" .jsonl)")"$'\n'
+    done
+    # Aucune conversation lisible : tout semblerait abandonné, donc rien n'est effacé
+    [ -n "$keep" ] || { msg "Aucune conversation."; return 0; }
 
     while IFS= read -r -d '' item; do
-        for f in ${keep[@]+"${keep[@]}"}; do
-            [ -n "$f" ] && [[ "$item" == *"$f" ]] && continue 2
-        done
+        conv_exists "$(basename "$item")" && continue
+        grep -qxF "$item" <<< "$keep" && continue
         [ -z "$(find "$item" -newermt "$since" -print 2>/dev/null | head -1)" ] && targets+=("$item")
-    done < <(find "$TMP_DIR" -mindepth 2 -maxdepth 2 -type d -print0 2>/dev/null)
+    done < <(find "$TMP_DIR" -mindepth 2 -maxdepth 2 -type d -print0 2>/dev/null
+             find "$CLAUDE_DIR/session-env" "$CLAUDE_DIR/file-history" -mindepth 1 -maxdepth 1 -type d -name "*-*-*-*-*" -print0 2>/dev/null)
+    # Textes collés, que l'historique ne cite plus
+    while IFS= read -r -d '' item; do
+        grep -qF "$(basename "$item" .txt)" "$CLAUDE_DIR/history.jsonl" 2>/dev/null || targets+=("$item")
+    done < <(find "$CLAUDE_DIR/paste-cache" -mindepth 1 -maxdepth 1 -type f -name "*.txt" ! -newermt "$since" -print0 2>/dev/null)
     # Dossiers vides laissés dans le dossier perso : un seul fichier dedans, et ils sont gardés
     while IFS= read -r -d '' item; do
         [ -z "$(find "$item" \( ! -type d -o -newermt "$since" \) -print 2>/dev/null | head -1)" ] && targets+=("$item")
@@ -537,98 +496,71 @@ traces() {
     done
 }
 
-# --- menu -----------------------------------------------------------------
-# Au clavier dans un vrai terminal ; par numéros sinon (tests, saisie redirigée).
+# --- contrôle -------------------------------------------------------------
 
-# Dessine le menu à choix unique (MS_LABELS, ligne courante $cur)
-ms_draw() {
-    local i mark
-    for i in "${!MS_LABELS[@]}"; do
-        if [ "$i" -eq "$cur" ]; then mark=">"; else mark=" "; fi
-        printf "\033[2K %s %s\n" "$mark" "${MS_LABELS[$i]}"
+# Éléments présents dans les dossiers où une commande peut laisser des fichiers. $1 : dossier de la conversation.
+# Bureau, Documents et Téléchargements sont laissés de côté : macOS demanderait une autorisation.
+watched() {
+    local d repo parent
+    for d in "$HOME" "$HOME/Applications" "$HOME/.config" "$HOME/.cache" "$HOME/.cache/gh" "$HOME/Library/Caches" \
+             "$HOME/Library/Application Support" "$HOME/Library/Preferences" "$HOME/Library/LaunchAgents"; do
+        find "$d" -mindepth 1 -maxdepth 1 2>/dev/null
     done
-    printf "\033[2K %s\n" "$(t "Flèches : se déplacer   Entrée : choisir   q : retour")"
-}
-
-# Menu à choix unique. Entrée : MS_LABELS. Sortie : MS_CHOICE (indice). Renvoie 1 pour revenir.
-menu_select() {
-    local key rest n=${#MS_LABELS[@]} cur=0 i words=()
-    if [ ! -t 0 ]; then
-        for i in "${!MS_LABELS[@]}"; do
-            printf "%3d  %s\n" $((i + 1)) "${MS_LABELS[$i]}"
+    case "$1" in "$HOME"/?*) ;; *) return 0 ;; esac
+    # Projet de la conversation et projets voisins : fichiers que git ne connaît pas
+    parent=$(dirname "$1")
+    case "$parent" in
+        "$HOME"|"$HOME/Desktop"|"$HOME/Documents"|"$HOME/Downloads") parent="" ;;
+        *) find "$parent" -mindepth 1 -maxdepth 1 2>/dev/null ;;
+    esac
+    repo=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || find "$1" -mindepth 1 -maxdepth 2 2>/dev/null
+    { echo "$repo"; [ -n "$parent" ] && find "$parent" -mindepth 2 -maxdepth 2 -name .git 2>/dev/null | sed 's|/\.git$||'; } | sort -u \
+        | while IFS= read -r d; do
+            [ -n "$d" ] || continue
+            git -C "$d" -c core.quotepath=off status --porcelain --ignored 2>/dev/null | sed -nE "s|^(\?\?\|!!) |$d/|p"
         done
-        ask "Numéro (vide = retour) : "
-        read -r key || return 1
-        [ -n "$key" ] || return 1
-        read -r -a words <<< "$key"
-        [ ${#words[@]} -eq 1 ] || { msg "Un seul numéro."; exit 1; }
-        check_numbers "$key" "$n"
-        MS_CHOICE=$((10#$key - 1))
-        return 0
-    fi
-    printf "\033[?25l"
-    ms_draw
-    while IFS= read -rsn1 key; do
-        # Touche fléchée : Échap [ A ou Échap [ B ; Échap seule = retour
-        if [ "$key" = $'\033' ]; then
-            read -rsn2 -t 1 rest || rest=""
-            key="$key$rest"
-        fi
-        case "$key" in
-            $'\033[A') cur=$(( (cur - 1 + n) % n )) ;;
-            $'\033[B') cur=$(( (cur + 1) % n )) ;;
-            "") MS_CHOICE=$cur; printf "\033[?25h"; return 0 ;;
-            q|$'\033') printf "\033[?25h"; return 1 ;;
-        esac
-        printf "\033[%dA" $((n + 1))
-        ms_draw
-    done
-    printf "\033[?25h"
-    return 1
 }
 
-# Entrées du menu : "commande|libellé" ; la dernière ferme le script
-MENU=("conv-list|Conversations : reprendre ou supprimer" "conv --all|Toutes les conversations à la Corbeille"
-      "claude-cache|Vider les caches de Claude Code" "traces|Effacer les fichiers temporaires inactifs" "lang|Langue : English / Français" "quit|Quitter")
-
-menu() {
-    local entry words=()
-    while true; do
-        MS_LABELS=()
-        for entry in "${MENU[@]}"; do
-            MS_LABELS+=("$(t "${entry#*|}")")
-        done
-        msg "claude-tools : choisis une action"
-        if ! menu_select || [ "$MS_CHOICE" -eq $((${#MENU[@]} - 1)) ]; then
-            msg "Au revoir."
-            exit 0
-        fi
-        entry="${MENU[$MS_CHOICE]}"
-        read -r -a words <<< "${entry%%|*}"
-        # Sous-shell : une tâche qui s'arrête (annulation, erreur) ramène au menu au lieu de fermer le script
-        ( run "${words[@]}" )
-        # La tâche « lang » a pu changer la langue
-        case "$(cat "$TOOLS_DATA/lang" 2>/dev/null)" in fr) TOOLS_LANG=fr ;; en) TOOLS_LANG=en ;; esac
-        echo
-        ask "Entrée : retour au menu "
-        read -r _ || exit 0
-    done
+# Appelé par Claude Code (données reçues en JSON). debut : note ce qui existe ; fin : code 2 si des éléments sont apparus,
+# ce qui oblige Claude à les effacer ou à les signaler avant de rendre la main.
+controle() {
+    local json id cwd dir new
+    json=$(cat)
+    id=$(sed -nE 's/.*"session_id": ?"([0-9a-fA-F-]{8,})".*/\1/p' <<< "$json" | head -1)
+    cwd=$(sed -nE 's/.*"cwd": ?"([^"]*)".*/\1/p' <<< "$json" | head -1)
+    [ -n "$id" ] || return 0
+    dir="$TMP_DIR/controle/$id"
+    case "${1:-}" in
+        debut) (umask 077; mkdir -p "$dir" && watched "$cwd" | LC_ALL=C sort -u > "$dir/avant") ;;
+        fin)
+            # Déjà signalé une fois pour cette réponse, ou début inconnu : ne pas insister
+            grep -qE '"stop_hook_active": ?true' <<< "$json" && return 0
+            [ -f "$dir/avant" ] || return 0
+            # Fichiers que macOS et Claude Code recréent sans arrêt
+            new=$(watched "$cwd" | LC_ALL=C sort -u | LC_ALL=C comm -13 "$dir/avant" - \
+                | grep -vE '/\.DS_Store$|/\.claude\.json[^/]*$|/\.zsh_[^/]*$|/Preferences/[^/]*\.plist\.[A-Za-z0-9]+$|/Library/[^/]+/com\.apple\.([^p]|p[^y])')
+            [ -n "$new" ] || return 0
+            { msg "Nouveaux éléments depuis le début de cette réponse :"
+              printf '  - %s\n' "${new//$'\n'/$'\n'  - }"
+              msg "Vérifie l'origine de chacun. Efface ceux que tu as créés et qui ne servent plus ; ne touche pas à ceux d'un autre programme."
+              msg "Puis redonne ta réponse complète, car seul ton dernier message est lu. Signale-y les fichiers que tu laisses."
+            } >&2
+            exit 2 ;;
+        *) usage ;;
+    esac
 }
+
+# --- lancement ------------------------------------------------------------
 
 run() {
     case "$1" in
-        conv-list|conv|claude-cache)
+        conv-list)
             claude_notice
             [ -d "$CLAUDE_DIR" ] || { msg "Dossier introuvable : %s" "$CLAUDE_DIR"; exit 1; }
-            warn_running ;;
-    esac
-    case "$1" in
-        conv-list) conv_menu ;;
-        conv)
-            [ $# -eq 2 ] && [ "$2" = "--all" ] || usage
-            conv_all ;;
-        claude-cache) claude_cache ;;
+            warn_running
+            conv_menu ;;
         traces) traces "${2:-}" ;;
+        controle) controle "${2:-}"; return 0 ;;
         lang) lang_run "${2:-}" ;;
         *) usage ;;
     esac
@@ -643,14 +575,19 @@ run() {
 
 i18n_catalog() {
     cat <<'EOF'
-claude-tools : conversations et caches de Claude Code. Sans argument : menu au clavier.	claude-tools: Claude Code conversations and caches. Without arguments: keyboard menu.
-Commandes (à lancer avec Claude Code fermé, sauf traces)	Commands (run with Claude Code closed, except traces)
-  conv-list         : conversations, puis reprise ou mise à la Corbeille	  conv-list         : conversations, then resume or move to the Trash
-  conv --all        : toutes les conversations à la Corbeille	  conv --all        : all conversations to the Trash
-  claude-cache      : vide cache/, debug/, backups/ et le dossier temporaire de Claude Code	  claude-cache      : empty cache/, debug/, backups/ and the Claude Code temporary folder
-  traces [--auto]   : efface les fichiers temporaires inactifs depuis un jour (--auto : sans question)	  traces [--auto]   : delete temporary files unused for a day (--auto: no question)
+claude-tools : conversations de Claude Code. Sans argument : liste, puis reprise ou suppression.	claude-tools: Claude Code conversations. Without arguments: list, then resume or delete.
+Commandes	Commands
+  conv-list         : conversations, puis reprise ou suppression (comme sans argument)	  conv-list         : conversations, then resume or delete (same as without arguments)
+  traces [--auto]   : efface les restes sans conversation, après un jour (--auto : sans question)	  traces [--auto]   : delete leftovers without a conversation, after a day (--auto: no question)
+  controle debut|fin : pour les hooks de Claude Code, signale les fichiers créés pendant une réponse	  controle debut|fin : for Claude Code hooks, reports the files created during an answer
+  lang en|fr        : langue de claude-tools (anglais par défaut)	  lang en|fr        : claude-tools language (English by default)
+Les conversations et historiques vont à la Corbeille ; les données temporaires sont supprimées directement.	Conversations and histories go to the Trash; temporary data is deleted directly.
+Seront mis à la Corbeille (données temporaires : supprimées directement) :	Will be moved to the Trash (temporary data: deleted directly):
+Conversation ouverte, gardée : %s. Ferme-la d'abord.	Open conversation, kept: %s. Close it first.
+Nouveaux éléments depuis le début de cette réponse :	New items since the start of this answer:
+Vérifie l'origine de chacun. Efface ceux que tu as créés et qui ne servent plus ; ne touche pas à ceux d'un autre programme.	Check where each one comes from. Delete those you created and no longer need; leave those of other programs alone.
+Puis redonne ta réponse complète, car seul ton dernier message est lu. Signale-y les fichiers que tu laisses.	Then give your full answer again, because only your last message is read. Mention the files you leave.
 Réglages	Settings
-  lang [en|fr]      : langue de claude-tools (anglais par défaut)	  lang [en|fr]      : claude-tools language (English by default)
 Option	Option
   --dry-run <cmd>   : simulation, rien n'est modifié	  --dry-run <cmd>   : simulation, nothing is changed
   --version         : version de claude-tools	  --version         : claude-tools version
@@ -659,17 +596,14 @@ Langue : français	Language: English
 Confirmer ? (oui/non) 	Confirm? (yes/no)
 Annulé.	Cancelled.
 Attention : un processus Claude Code semble actif. Ferme-le avant de continuer.	Warning: a Claude Code process seems to be running. Close it before continuing.
-[simulation] %s : vidé	[simulation] %s: emptied
 [simulation] %s : supprimé	[simulation] %s: deleted
 Numéro invalide : %s	Invalid number: %s
-Un seul numéro.	One number only.
 Refusé (hors de $HOME) : %s	Refused (outside $HOME): %s
 Introuvable : %s	Not found: %s
 [simulation] %s -> Corbeille	[simulation] %s -> Trash
 Refusé par macOS : %s (donne l'accès complet au disque au Terminal, dans Réglages Système > Confidentialité et sécurité)	Refused by macOS: %s (give Full Disk Access to Terminal, in System Settings > Privacy & Security)
 Info : ces commandes lisent l'organisation interne de %s, vérifiée avec Claude Code %s.	Info: these commands read the internal layout of %s, checked with Claude Code %s.
 Attention : ta version est %s. Si elle a changé cette organisation, des fichiers pourraient être mal visés.	Warning: your version is %s. If it changed this layout, the wrong files could be targeted.
-Les conversations et historiques vont à la Corbeille ; les caches sont supprimés directement.	Conversations and histories go to the Trash; caches are deleted directly.
 Mode simulation : rien ne sera modifié.	Simulation mode: nothing will be changed.
 Aucune conversation.	No conversations.
 jq requis pour la liste.	jq is required for the list.
@@ -687,30 +621,14 @@ Existe déjà : %s	Already exists: %s
 [simulation] %s -> %s	[simulation] %s -> %s
 Conversation déplacée vers : %s	Conversation moved to: %s
 Conversations à supprimer : %s	Conversations to delete: %s
-Dossier : %s	Folder: %s
-Seront mis à la Corbeille :	Will be moved to the Trash:
-  - projects/* : dossiers de projet complets (memory/ compris)	  - projects/*: full project folders (memory/ included)
 Id invalide : %s	Invalid id: %s
 Aucune conversation trouvée pour : %s	No conversation found for: %s
 Conversation : %s	Conversation: %s
-Seront mis à la Corbeille (dossier temporaire : supprimé directement) :	Will be moved to the Trash (temporary folder: deleted directly):
   - sous-agents : %s	  - subagents: %s
   - history.jsonl : %s ligne(s)	  - history.jsonl: %s line(s)
-Seront vidés définitivement (caches, recréés par Claude Code) :	Will be emptied permanently (caches, recreated by Claude Code):
-Flèches : se déplacer   Entrée : choisir   q : retour	Arrows: move   Enter: choose   q: back
-Numéro (vide = retour) : 	Number (empty = back):
-Conversations : reprendre ou supprimer	Conversations: resume or delete
-Toutes les conversations à la Corbeille	All conversations to the Trash
-Vider les caches de Claude Code	Empty the Claude Code caches
-Effacer les fichiers temporaires inactifs	Delete unused temporary files
 Conversation ouverte illisible : rien effacé.	Unreadable open conversation: nothing deleted.
 Aucune trace.	No leftovers.
 Seront effacés définitivement :	Will be deleted permanently:
-Langue : English / Français	Language: English / Français
-Quitter	Quit
-claude-tools : choisis une action	claude-tools: choose an action
-Au revoir.	Goodbye.
-Entrée : retour au menu 	Enter: back to the menu
 Terminé.	Done.
 Terminé (1 élément traité).	Done (1 item processed).
 Terminé (%s éléments traités).	Done (%s items processed).
@@ -724,9 +642,6 @@ if [ "${CLAUDE_TOOLS_LIB:-0}" = "1" ]; then
     return 0 2>/dev/null || exit 0
 fi
 
-# Le curseur, masqué par le menu au clavier, est toujours réaffiché en sortant
-[ -t 1 ] && trap 'printf "\033[?25h"' EXIT
-
 if [ "${1:-}" = "--version" ]; then
     printf 'claude-tools %s\n' "$VERSION"
     exit 0
@@ -737,8 +652,5 @@ if [ "${1:-}" = "--dry-run" ]; then
     shift
 fi
 
-if [ $# -eq 0 ]; then
-    menu
-else
-    run "$@"
-fi
+[ $# -gt 0 ] || set -- conv-list
+run "$@"

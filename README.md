@@ -1,6 +1,6 @@
 # claude-tools
 
-**Manage Claude Code conversations and caches from the terminal, in a single shell script.**
+**Manage Claude Code conversations from the terminal, without leftovers, in a single shell script.**
 
 [Version française](README.fr.md)
 
@@ -10,20 +10,19 @@
 
 | Command | Action |
 |---|---|
-| `conv-list` | Lists conversations (date, project, summary), then resumes one or moves some to the Trash |
-| `conv --all` | Moves all conversations to the Trash |
-| `claude-cache` | Empties `cache/`, `debug/`, `backups/` and the Claude Code temporary folder |
-| `traces` | Deletes temporary files unused for a day: Claude Code session folders, empty `~/.claude-empty-*` folders, GitHub test logs. Sessions in use are kept. `--auto`: no question, for a `SessionStart` or `SessionEnd` hook |
+| `conv-list` | Lists conversations (date, project, summary), then resumes one or deletes some. Same as without arguments |
+| `traces` | Deletes leftovers that belong to no conversation, after a day: temporary folders, session data, empty `~/.claude-empty-*` folders, GitHub test logs. `--auto`: no question |
+| `controle debut\|fin` | For Claude Code hooks: makes Claude delete or report the files it created during an answer |
 | `lang en/fr` | Interface language (English by default) |
 
-Run `./claude-tools.sh -h` for the full list. Without arguments, a keyboard menu opens.
+Run `./claude-tools.sh -h` for the full list. Deleting a conversation also deletes its temporary folders and session data. An open conversation is never deleted.
 
 ## Safety first
 
-- **Trash, not delete**: conversations and histories go to the Trash. Only caches and temporary files are deleted directly.
+- **Trash, not delete**: conversations and histories go to the Trash. Only temporary data is deleted directly.
 - **Confirmation**: every action lists what it will touch and asks before acting.
 - **Dry run**: `./claude-tools.sh --dry-run <command>` changes nothing.
-- **Close Claude Code first** (except for `traces`): a warning is shown if it seems to be running.
+- **Close Claude Code first**: a warning is shown if it seems to be running.
 
 ## Requirements
 
@@ -35,10 +34,20 @@ Run `./claude-tools.sh -h` for the full list. Without arguments, a keyboard menu
 ```sh
 git clone https://github.com/benjaminbusselet/claude-tools.git
 cd claude-tools
-./claude-tools.sh            # keyboard menu
+./claude-tools.sh            # conversations
 ```
 
 Optional shortcut in `~/.zshrc`: `alias tools='/path/to/claude-tools/claude-tools.sh'`
+
+Optional hooks in `~/.claude/settings.json`:
+
+```json
+"hooks": {
+  "SessionStart":     [{"hooks": [{"type": "command", "command": "/path/to/claude-tools.sh traces --auto >/dev/null 2>&1 || true"}]}],
+  "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "/path/to/claude-tools.sh controle debut >/dev/null 2>&1 || true"}]}],
+  "Stop":             [{"hooks": [{"type": "command", "command": "/path/to/claude-tools.sh controle fin"}]}]
+}
+```
 
 ## Known limitations
 

@@ -58,13 +58,13 @@ check "chaque message a une traduction anglaise" test -z "$missing"
 
 echo "3. Liste et suppression d'une conversation"
 new_home
-check "aide en anglais" grep -q "Commands (run with Claude Code closed, except traces)" <<< "$(run --help)"
+check "aide en anglais" grep -q "then resume or delete (same as without arguments)" <<< "$(run --help)"
 fake_conv aaaaaaaa-1111
 fake_conv bbbbbbbb-2222
 check "--version affiche la version" grep -q "^claude-tools [0-9]*\.[0-9]*\.[0-9]*$" <<< "$(run --version)"
 if command -v jq >/dev/null; then
-    list=$(echo "" | run conv-list)
-    check "les deux conversations sont listées" test "$(grep -c -E 'aaaaaaaa-1111|bbbbbbbb-2222' <<< "$list")" -eq 2
+    list=$(echo "" | run)
+    check "sans argument : les deux conversations sont listées" test "$(grep -c -E 'aaaaaaaa-1111|bbbbbbbb-2222' <<< "$list")" -eq 2
     n=$(awk '/aaaaaaaa-1111/ { print $1 }' <<< "$list")
     printf 'd %s\nyes\n' "$n" | run conv-list >/dev/null
     check "conversation supprimée : transcript à la Corbeille" test -e "$T/.Trash/aaaaaaaa-1111.jsonl"
@@ -119,60 +119,99 @@ if command -v jq >/dev/null; then
 fi
 end_home
 
-echo "4. Tout à la Corbeille, caches, simulation"
+echo "4. Suppression complète d'une conversation"
 new_home
-fake_conv cccccccc-3333
-mkdir -p "$T/.claude/cache/x" "$T/tmpc/y"
-run --dry-run conv --all <<< "yes" >/dev/null
-check "simulation : rien n'est déplacé" test -e "$T/.claude/projects/-p/cccccccc-3333.jsonl"
-run conv --all <<< "yes" >/dev/null
-check "conv --all : projets à la Corbeille" test -d "$T/.Trash/-p"
-check "conv --all : historique à la Corbeille" test -e "$T/.Trash/history.jsonl"
-run claude-cache <<< "yes" >/dev/null
-check "claude-cache : cache vidé" test -z "$(ls -A "$T/.claude/cache")"
-check "claude-cache : dossier temporaire vidé" test -z "$(ls -A "$T/tmpc")"
-check "id invalide : refusé" bash -c "HOME='$T' CLAUDE_TOOLS_LIB=1 TOOLS_LANG=en bash -c 'source \"$SCRIPT\"; ASSUME_YES=1; conv_one \"../x\"' | grep -q 'Invalid id'"
+C="$T/.claude"; ID=aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa; AUTRE=bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb
+S="$T/tmpc/s"
+delete() { HOME="$T" CLAUDE_CONFIG_DIR="$C" TMPDIR_CLAUDE="$T/tmpc" CLAUDE_TOOLS_LIB=1 TOOLS_LANG=en bash -c "source '$SCRIPT'; ASSUME_YES=1; DRY_RUN=${2:-0}; conv_one '$1'" 2>&1; }
+for id in "$ID" "$AUTRE"; do
+    fake_conv "$id"
+    mkdir -p "$C/session-env/$id" "$C/file-history/$id" "$T/tmpc/-p/$id/images" "$T/tmpc/controle/$id" "$C/sessions"
+done
+mkdir -p "$S/33/scratchpad" "$S/22/scratchpad"
+printf '%s\n' "$S/33/scratchpad" "$S/22/scratchpad" >> "$C/projects/-p/$ID.jsonl"
+printf '%s\n' "$S/22/scratchpad" >> "$C/projects/-p/$AUTRE.jsonl"
+printf '{"pid":%s,"sessionId":"%s","startedAt":%s000}' "$$" "$ID" "$(date +%s)" > "$C/sessions/$$.json"
+check "conversation ouverte : refusée" grep -q "Open conversation, kept" <<< "$(delete "$ID")"
+check "conversation ouverte : intacte" test -e "$C/projects/-p/$ID.jsonl" -a -d "$S/33"
+rm "$C/sessions/$$.json"
+delete "$ID" 1 >/dev/null
+check "simulation : rien n'est supprimé" test -e "$C/projects/-p/$ID.jsonl" -a -d "$S/33"
+printf '{"pid":999999,"sessionId":"%s","startedAt":1}' "$ID" > "$C/sessions/999999.json"
+delete "$ID" >/dev/null
+check "conversation et copies de fichiers à la Corbeille" test -e "$T/.Trash/$ID.jsonl" -a -d "$T/.Trash/$ID"
+check "plus rien au nom de la conversation" test -z "$(find "$C" "$T/tmpc" -name "*$ID*")$(grep -rl "$ID" "$C")"
+check "dossier de travail effacé, celui de l'autre gardé" test ! -e "$S/33" -a -d "$S/22"
+check "autre conversation intacte" test -e "$C/projects/-p/$AUTRE.jsonl" -a -d "$C/session-env/$AUTRE" -a -d "$T/tmpc/-p/$AUTRE"
+check "id invalide : refusé" grep -q "Invalid id" <<< "$(delete ../x)"
+for cmd in "conv --all" claude-cache; do
+    # shellcheck disable=SC2086  # découpage voulu
+    run $cmd <<< "yes" >/dev/null
+    check "commande retirée : $cmd" test -e "$C/projects/-p/$AUTRE.jsonl"
+done
 end_home
 
-echo "4b. Traces"
+echo "5. Traces"
 new_home
-S="$T/tmpc/s"
-mkdir -p "$S/11/scratchpad" "$S/22/scratchpad" "$S/33/scratchpad" "$S/44/scratchpad" "$T/tmpc/-p/aaaaaaaa-1111/tasks" \
-    "$T/.claude/sessions" "$T/.claude-empty-vide/shell" "$T/.claude-empty-plein" "$T/.cache/gh/1a" "$T/perso"
-touch "$S/11/scratchpad/x" "$S/22/scratchpad/recent" "$S/33/scratchpad/x" "$T/.claude-empty-plein/x" "$T/.cache/gh/run-log-1-2.zip" "$T/perso/x"
-find "$S" "$T/tmpc/-p" "$T"/.claude-empty-* "$T/perso" ! -name recent -exec touch -t 202001010000 {} +
-# Conversation ouverte (ce test) : son dossier, cité en premier, est gardé ; 11, cité ensuite, ne l'est pas
-fake_conv aaaaaaaa-1111
-printf '%s\n' "$S/33/scratchpad" "$S/11/scratchpad" >> "$T/.claude/projects/-p/aaaaaaaa-1111.jsonl"
-printf '{"pid":%s,"sessionId":"aaaaaaaa-1111","startedAt":%s000}' "$$" "$(date +%s)" > "$T/.claude/sessions/$$.json"
+C="$T/.claude"; S="$T/tmpc/s"; MORT=cccccccc-3333-4333-8333-cccccccccccc
+fake_conv "$ID"
+printf '%s\n' "$S/33/scratchpad" "$S/11/scratchpad" >> "$C/projects/-p/$ID.jsonl"
+mkdir -p "$S/11/scratchpad" "$S/22/scratchpad" "$S/33/scratchpad" "$T/tmpc/-p/$ID" "$T/tmpc/-p/$MORT" "$C/session-env/$ID" "$C/session-env/$MORT" \
+    "$C/file-history/$MORT" "$C/paste-cache" "$C/sessions" "$T/.claude-empty-vide/shell" "$T/.claude-empty-plein" "$T/.cache/gh/1a" "$T/perso"
+touch "$S/22/scratchpad/recent" "$C/paste-cache/cite.txt" "$C/paste-cache/oublie.txt" "$T/.claude-empty-plein/x" "$T/.cache/gh/run-log-1-2.zip" "$T/perso/x"
+echo '{"contentHash":"cite"}' >> "$C/history.jsonl"
+find "$T" ! -name recent -exec touch -t 202001010000 {} +
 run --dry-run traces >/dev/null
 check "simulation : traces gardées" test -d "$S/11"
 echo non | run traces >/dev/null
 check "réponse « non » : traces gardées" test -d "$S/11"
+printf '{"pid":%s}' "$$" > "$C/sessions/$$.json"
 run traces --auto >/dev/null
-check "dossier temporaire inactif effacé" test ! -e "$S/11"
-check "dossier inactif, fichier récent : gardé" test -e "$S/22/scratchpad/recent"
-check "conversation ouverte : dossiers gardés" test -e "$S/33/scratchpad/x" -a -d "$T/tmpc/-p/aaaaaaaa-1111"
-check "dossier .claude-empty vide effacé" test ! -e "$T/.claude-empty-vide"
-check "dossier .claude-empty avec un fichier : gardé" test -e "$T/.claude-empty-plein/x"
+check "conversation ouverte illisible : rien effacé" test -d "$S/11"
+printf '{"pid":%s,"sessionId":"x-1","startedAt":1500000000000}' "$$" > "$C/sessions/$$.json"
+run traces --auto >/dev/null
+check "utilisé depuis l'ouverture d'une conversation : gardé" test -d "$S/11"
+rm "$C/sessions/$$.json"
+mv "$C/projects" "$C/ailleurs"
+run traces --auto >/dev/null
+check "aucune conversation lisible : rien effacé" test -d "$S/11"
+mv "$C/ailleurs" "$C/projects"
+run traces --auto >/dev/null
+check "dossier de travail sans conversation : effacé" test ! -e "$S/11"
+check "dossier utilisé récemment : gardé" test -e "$S/22/scratchpad/recent"
+check "conversation gardée : ses dossiers restent" test -d "$S/33" -a -d "$T/tmpc/-p/$ID" -a -d "$C/session-env/$ID" -a -e "$C/projects/-p/$ID.jsonl"
+check "conversation disparue : ses restes sont effacés" test -z "$(find "$C" "$T/tmpc" -name "$MORT")"
+check "texte collé : effacé s'il n'est plus cité" test -e "$C/paste-cache/cite.txt" -a ! -e "$C/paste-cache/oublie.txt"
+check ".claude-empty : vide effacé, non vide gardé" test ! -e "$T/.claude-empty-vide" -a -e "$T/.claude-empty-plein/x"
 check "journal GitHub effacé, reste du cache gardé" test ! -e "$T/.cache/gh/run-log-1-2.zip" -a -d "$T/.cache/gh/1a"
-check "conversations et autres dossiers intacts" test -e "$T/perso/x" -a -e "$T/.claude/projects/-p/aaaaaaaa-1111.jsonl"
-mkdir -p "$S/55"; touch -t 202001010000 "$S/55"
-printf '{"pid":%s}' "$$" > "$T/.claude/sessions/$$.json"
-run traces --auto >/dev/null
-check "conversation ouverte illisible : rien effacé" test -d "$S/55"
-rm "$T/.claude/sessions/$$.json"
-HOME="$T" CLAUDE_CONFIG_DIR="$T/.claude" TMPDIR_CLAUDE="$T/tmpc" CLAUDE_TOOLS_LIB=1 bash -c "source '$SCRIPT'; ASSUME_YES=1; conv_one aaaaaaaa-1111" >/dev/null 2>&1
-check "conversation supprimée : son dossier temporaire aussi" test ! -e "$S/33" -a -e "$S/22"
+check "autres dossiers intacts" test -e "$T/perso/x"
 end_home
 
-echo "5. Sans Claude Code, menu"
+echo "6. Contrôle des fichiers créés pendant une réponse"
+new_home
+T=$(cd "$T" && pwd -P)
+mkdir -p "$T/dev/a" "$T/dev/b" "$T/Library/Caches" "$T/Library/Preferences"
+git -C "$T/dev/a" init -q; git -C "$T/dev/b" init -q; echo "ignore/" > "$T/dev/a/.gitignore"
+J="{\"session_id\":\"$ID\",\"cwd\":\"$T/dev/a\",\"stop_hook_active\":false}"
+run controle fin <<< "$J"; check "début inconnu : rien signalé" test $? -eq 0
+run controle debut <<< "$J"
+out=$(run controle fin <<< "$J"); check "rien de nouveau : rien signalé" test $? -eq 0 -a -z "$out"
+mkdir -p "$T/dev/a/ignore" "$T/Library/Caches/com.apple.python" "$T/Library/Caches/com.apple.autre"
+touch "$T/oublié" "$T/dev/a/essai.txt" "$T/dev/a/ignore/x" "$T/dev/b/voisin" "$T/.claude.json.tmp" "$T/Library/Preferences/x.plist.AbC123"
+out=$(run controle fin <<< "$J"); check "nouveaux fichiers : Claude doit continuer (code 2)" test $? -eq 2
+for f in oublié dev/a/essai.txt dev/a/ignore/ dev/b/voisin Library/Caches/com.apple.python; do
+    check "signalé : $f" grep -qxF "  - $T/$f" <<< "$out"
+done
+check "fichiers habituels de macOS et de Claude Code : pas signalés" test "$(grep -c '^  - ' <<< "$out")" -eq 5
+run controle fin <<< "${J/false/true}" >/dev/null; check "déjà signalé : pas de boucle" test $? -eq 0
+end_home
+
+echo "7. Sans Claude Code"
 new_home
 rm -rf "$T/.claude"
 check "dossier manquant signalé" grep -q "Folder not found" <<< "$(run conv-list)"
-out=$(printf '1\n\n6\n' | HOME="$T" CLAUDE_CONFIG_DIR="$T/.claude" TOOLS_LANG=en "$SCRIPT" 2>&1)
-check "menu : une tâche interrompue ramène au menu" test "$(grep -c "choose an action" <<< "$out")" -eq 2
-check "menu : « Quitter » ferme le script" grep -q "Goodbye." <<< "$out"
+run lang fr >/dev/null
+check "langue mémorisée" test "$(cat "$T/Library/Application Support/io.github.benjaminbusselet.claude-tools/lang")" = fr
 end_home
 
 echo

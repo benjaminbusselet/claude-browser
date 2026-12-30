@@ -1,6 +1,6 @@
 # claude-tools
 
-**Gère les conversations et les caches de Claude Code depuis le terminal, en un seul script shell.**
+**Gère les conversations de Claude Code depuis le terminal, sans laisser de restes, en un seul script shell.**
 
 [English version](README.md)
 
@@ -10,20 +10,19 @@
 
 | Commande | Action |
 |---|---|
-| `conv-list` | Liste les conversations (date, projet, résumé), puis en reprend une ou en met à la Corbeille |
-| `conv --all` | Met toutes les conversations à la Corbeille |
-| `claude-cache` | Vide `cache/`, `debug/`, `backups/` et le dossier temporaire de Claude Code |
-| `traces` | Efface les fichiers temporaires inactifs depuis un jour : dossiers de session de Claude Code, dossiers `~/.claude-empty-*` vides, journaux de tests GitHub. Les sessions ouvertes sont gardées. `--auto` : sans question, pour un hook `SessionStart` ou `SessionEnd` |
+| `conv-list` | Liste les conversations (date, projet, résumé), puis en reprend une ou en supprime. Comme sans argument |
+| `traces` | Efface les restes qui n'appartiennent à aucune conversation, après un jour : dossiers temporaires, données de session, dossiers `~/.claude-empty-*` vides, journaux de tests GitHub. `--auto` : sans question |
+| `controle debut\|fin` | Pour les hooks de Claude Code : oblige Claude à effacer ou à signaler les fichiers créés pendant une réponse |
 | `lang en/fr` | Langue de l'interface (anglais par défaut) |
 
-`./claude-tools.sh -h` affiche la liste complète. Sans argument, un menu au clavier s'ouvre.
+`./claude-tools.sh -h` affiche la liste complète. Supprimer une conversation efface aussi ses dossiers temporaires et ses données de session. Une conversation ouverte n'est jamais supprimée.
 
 ## Sécurité
 
-- **Corbeille, pas suppression** : conversations et historiques vont à la Corbeille. Seuls les caches et les fichiers temporaires sont supprimés directement.
+- **Corbeille, pas suppression** : conversations et historiques vont à la Corbeille. Seules les données temporaires sont supprimées directement.
 - **Confirmation** : chaque action liste ce qu'elle touche et demande avant d'agir.
 - **Simulation** : `./claude-tools.sh --dry-run <commande>` ne modifie rien.
-- **Ferme Claude Code avant** (sauf pour `traces`) : un avertissement s'affiche s'il semble ouvert.
+- **Ferme Claude Code avant** : un avertissement s'affiche s'il semble ouvert.
 
 ## Prérequis
 
@@ -35,10 +34,12 @@
 ```sh
 git clone https://github.com/benjaminbusselet/claude-tools.git
 cd claude-tools
-./claude-tools.sh            # menu au clavier
+./claude-tools.sh            # conversations
 ```
 
 Raccourci facultatif dans `~/.zshrc` : `alias tools='/chemin/vers/claude-tools/claude-tools.sh'`
+
+Hooks facultatifs dans `~/.claude/settings.json` : [exemple](README.md#install).
 
 ## Limites connues
 
