@@ -1,35 +1,35 @@
 #!/bin/bash
-# claude-browser : conversations de Claude Code. Sans argument : liste, puis reprise ou suppression.
+# claude-browser: Claude Code conversations. Without arguments: list, then resume or delete.
 #
-# Commandes
-#   conv-list         : conversations, puis reprise ou suppression (comme sans argument)
-#   traces [--auto]   : efface les restes sans conversation, après un jour (--auto : sans question)
-#   controle debut|fin : pour les hooks de Claude Code, signale les fichiers créés pendant une réponse
-# Réglages
-#   lang en|fr        : langue de claude-browser (anglais par défaut)
+# Commands
+#   conv-list         : conversations, then resume or delete (same as without arguments)
+#   traces [--auto]   : delete leftovers without a conversation, after a day (--auto: no question)
+#   check start|end   : for Claude Code hooks, reports the files created during an answer
+# Settings
+#   lang en|fr        : claude-browser language (English by default)
 # Option
-#   --dry-run <cmd>   : simulation, rien n'est modifié
-#   --version         : version de claude-browser
+#   --dry-run <cmd>   : simulation, nothing is changed
+#   --version         : claude-browser version
 
 set -u
 
 VERSION="0.1.0"
 APP_ID="io.github.benjaminbusselet.claude-browser"
 
-# Sans langue système définie, les textes accentués seraient mal comparés
+# Without a system language, accented text would be compared wrongly
 [ -n "${LC_ALL:-}${LC_CTYPE:-}${LANG:-}" ] || export LC_CTYPE=UTF-8
 
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 TMP_DIR="${TMPDIR_CLAUDE:-/private/tmp/claude-$(id -u)}"
 SESSION_SUBDIRS="file-history session-env todos plans"
 TOOLS_DATA="$HOME/Library/Application Support/$APP_ID"
-# Version de Claude Code avec laquelle l'organisation de ~/.claude a été vérifiée
+# Claude Code version with which the layout of ~/.claude was checked
 CLAUDE_TESTED="2.1.323"
 ASSUME_YES=0
 DRY_RUN=0
 count=0
 
-# Aide : l'en-tête commenté du script, traduit ligne par ligne
+# Help: the header comment of this script, translated line by line
 usage() {
     local line
     while IFS= read -r line; do
@@ -38,31 +38,31 @@ usage() {
     exit 1
 }
 
-# --- langue -------------------------------------------------------------------
-# Les textes sont écrits en français dans le script ; t() les traduit en anglais (langue par défaut)
-# grâce au catalogue i18n_catalog, placé en fin de script. Choix mémorisé par « claude-browser lang fr|en ».
+# --- language -----------------------------------------------------------------
+# Texts are written in English; t() translates them into French with i18n_catalog, at the end of the script.
+# English is the default; "claude-browser lang fr|en" remembers the choice.
 
 TOOLS_LANG="${TOOLS_LANG:-$(cat "$TOOLS_DATA/lang" 2>/dev/null)}"
 case "$TOOLS_LANG" in fr|en) ;; *) TOOLS_LANG="en" ;; esac
 
-# Traduit un texte écrit en français ; sans traduction connue, le texte est gardé tel quel
+# Translates a text; without a known translation, it is kept as it is
 t() {
     local r
-    [ "$TOOLS_LANG" = "fr" ] && { printf '%s' "$1"; return 0; }
+    [ "$TOOLS_LANG" = "en" ] && { printf '%s' "$1"; return 0; }
     r=$(i18n_catalog | awk -F'\t' -v k="$1" '$1 == k { print $2; exit }')
     printf '%s' "${r:-$1}"
 }
 
-# Affiche un message traduit ; chaque %s est remplacé par l'argument suivant
+# Prints a translated message; each %s is replaced by the next argument
 msg() {
     local f
     f=$(t "$1")
     shift
-    # shellcheck disable=SC2059  # le format vient du catalogue de traductions
+    # shellcheck disable=SC2059  # the format comes from the translation catalog
     printf -- "$f\n" "$@"
 }
 
-# Pose une question traduite (sans retour à la ligne)
+# Asks a translated question (no line break)
 ask() {
     local f
     f=$(t "$1")
@@ -71,7 +71,7 @@ ask() {
     printf -- "$f" "$@"
 }
 
-# En-tête de tableau : format, puis titres de colonnes traduits
+# Table header: format, then translated column titles
 hdr() {
     local f="$1" a=() x
     shift
@@ -81,8 +81,8 @@ hdr() {
     cprintf "$f" "${a[@]}"
 }
 
-# printf dont les colonnes %-N.Ms comptent les caractères, pas les octets :
-# un mot accentué ne décale plus la suite de la ligne
+# printf whose %-N.Ms columns count characters, not bytes:
+# an accented word no longer shifts the rest of the line
 cprintf() {
     local fmt="$1" out="" pre spec arg w p
     shift
@@ -110,7 +110,7 @@ cprintf() {
         fi
         args+=("$arg")
     done
-    # shellcheck disable=SC2059  # format construit ci-dessus à partir du format reçu
+    # shellcheck disable=SC2059  # format built above from the one received
     printf -- "$out$fmt" ${args[@]+"${args[@]}"}
 }
 
@@ -123,49 +123,49 @@ lang_run() {
             count=$((count + 1)) ;;
         *) usage ;;
     esac
-    msg "Langue : français"
+    msg "Language: English"
 }
 
-# --- outils communs -----------------------------------------------------------
+# --- shared tools ------------------------------------------------------------
 
-# 0 si la réponse vaut « oui » (ou « yes ») ; les deux langues sont acceptées
+# 0 if the answer is yes; both languages are accepted
 is_yes() {
-    case "$1" in oui|yes|"$(t "oui")") return 0 ;; esac
+    case "$1" in oui|yes) return 0 ;; esac
     return 1
 }
 
 confirm() {
     [ "$ASSUME_YES" -eq 1 ] && return 0
-    ask "Confirmer ? (oui/non) "
+    ask "Confirm? (yes/no) "
     read -r answer
-    is_yes "$answer" || { msg "Annulé."; exit 0; }
+    is_yes "$answer" || { msg "Cancelled."; exit 0; }
 }
 
 warn_running() {
     if pgrep -fl "claude" | grep -v "$0" | grep -qv grep; then
-        msg "Attention : un processus Claude Code semble actif. Ferme-le avant de continuer."
+        msg "Warning: a Claude Code process seems to be running. Close it before continuing."
     fi
 }
 
-# Quitte si un numéro de la saisie ($1) n'est pas entre 1 et le maximum ($2)
+# Quits if a number of the input ($1) is not between 1 and the maximum ($2)
 check_numbers() {
     local num
     for num in $1; do
         if ! [[ "$num" =~ ^[0-9]+$ ]] || [ $((10#$num)) -lt 1 ] || [ $((10#$num)) -gt "$2" ]; then
-            msg "Numéro invalide : %s" "$num"
+            msg "Invalid number: %s" "$num"
             exit 1
         fi
     done
 }
 
-# Déplace un élément à la Corbeille (refuse hors de $HOME)
+# Moves an item to the Trash (refused outside $HOME)
 trash_item() {
     local src="$1" base dest n
     case "$src" in
         "$HOME"/?*) ;;
-        *) msg "Refusé (hors de \$HOME) : %s" "$src"; return 1 ;;
+        *) msg "Refused (outside \$HOME): %s" "$src"; return 1 ;;
     esac
-    [ -e "$src" ] || { msg "Introuvable : %s" "$src"; return 1; }
+    [ -e "$src" ] || { msg "Not found: %s" "$src"; return 1; }
     base=$(basename "$src")
     dest="$HOME/.Trash/$base"
     n=1
@@ -174,34 +174,34 @@ trash_item() {
         n=$((n + 1))
     done
     if [ "$DRY_RUN" -eq 1 ]; then
-        msg "[simulation] %s -> Corbeille" "$src"
+        msg "[simulation] %s -> Trash" "$src"
         return 0
     fi
     if mv "$src" "$dest" 2>/dev/null; then
         count=$((count + 1))
     else
-        msg "Refusé par macOS : %s (donne l'accès complet au disque au Terminal, dans Réglages Système > Confidentialité et sécurité)" "$src"
+        msg "Refused by macOS: %s (give Full Disk Access to Terminal, in System Settings > Privacy & Security)" "$src"
         return 1
     fi
 }
 
-# Message d'information affiché avant chaque commande
+# Information shown before each command
 claude_notice() {
     local v
     v=$(claude --version 2>/dev/null | awk '{ print $1 }')
-    msg "Info : ces commandes lisent l'organisation interne de %s, vérifiée avec Claude Code %s." "$CLAUDE_DIR" "$CLAUDE_TESTED"
+    msg "Info: these commands read the internal layout of %s, checked with Claude Code %s." "$CLAUDE_DIR" "$CLAUDE_TESTED"
     if [ -n "$v" ] && [ "$v" != "$CLAUDE_TESTED" ]; then
-        msg "Attention : ta version est %s. Si elle a changé cette organisation, des fichiers pourraient être mal visés." "$v"
+        msg "Warning: your version is %s. If it changed this layout, the wrong files could be targeted." "$v"
     fi
-    msg "Les conversations et historiques vont à la Corbeille ; les données temporaires sont supprimées directement."
-    [ "$DRY_RUN" -eq 1 ] && msg "Mode simulation : rien ne sera modifié."
+    msg "Conversations and histories go to the Trash; temporary data is deleted directly."
+    [ "$DRY_RUN" -eq 1 ] && msg "Simulation mode: nothing will be changed."
     return 0
 }
 
 # --- conversations --------------------------------------------------------
 
-# Une ligne par conversation, la plus récente d'abord : date, projet, id, résumé, fichier
-# Séparateur \037 et non tabulation : avec une tabulation, un résumé vide décalerait les colonnes
+# One line per conversation, latest first: date, project, id, summary, file
+# Separator \037 instead of a tab: with a tab, an empty summary would shift the columns
 conv_scan() {
     local f id date project prompt
     [ -d "$CLAUDE_DIR/projects" ] && command -v jq >/dev/null || return 0
@@ -222,9 +222,9 @@ conv_list() {
     local date project id prompt f n=0
     CONV_IDS=()
     CONV_FILES=()
-    [ -d "$CLAUDE_DIR/projects" ] || { msg "Aucune conversation."; return 0; }
-    command -v jq >/dev/null || { msg "jq requis pour la liste."; exit 1; }
-    hdr "%3s  %-16s  %-24s  %-36s  %s\n" "N°" "Date" "Projet" "Id" "Résumé"
+    [ -d "$CLAUDE_DIR/projects" ] || { msg "No conversations."; return 0; }
+    command -v jq >/dev/null || { msg "jq is required for the list."; exit 1; }
+    hdr "%3s  %-16s  %-24s  %-36s  %s\n" "No." "Date" "Project" "Id" "Summary"
     printf '%.0s-' {1..145}; echo
     while IFS=$'\037' read -r date project id prompt f; do
         n=$((n + 1))
@@ -232,15 +232,15 @@ conv_list() {
         CONV_FILES+=("$f")
         cprintf "%3d  %-16s  %-24.24s  %-36s  %s\n" "$n" "$date" "$project" "$id" "$prompt"
     done < <(conv_scan)
-    [ "$n" -gt 0 ] || msg "Aucune conversation."
+    [ "$n" -gt 0 ] || msg "No conversations."
 }
 
-# Dossier d'origine disparu : range la conversation sous un autre dossier, choisi par l'utilisateur.
-# $1 : fichier de la conversation, $2 : ancien dossier (vide s'il est inconnu). Affiche le nouveau dossier.
+# Original folder gone: files the conversation under another folder, chosen by the user.
+# $1: conversation file, $2: old folder (empty if unknown). Prints the new folder.
 conv_move() {
     local file="$1" old="$2" new enc dest id base d i list=()
-    msg "Dossier d'origine introuvable : %s" "$old" >&2
-    # Choix proposés : le plus proche parent qui existe, puis ses sous-dossiers, les plus récents d'abord
+    msg "Original folder not found: %s" "$old" >&2
+    # Choices: the closest existing parent, then its subfolders, latest first
     base="$old"
     while [ -n "$base" ] && [ ! -d "$base" ]; do base=$(dirname "$base"); done
     if [ -n "$base" ]; then
@@ -249,25 +249,25 @@ conv_move() {
             list+=("$d")
         done < <(find "$base" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -exec stat -f '%m %N' {} + 2>/dev/null \
             | sort -rn | head -14 | cut -d' ' -f2-)
-        msg "Dossiers proches :" >&2
+        msg "Nearby folders:" >&2
         for i in "${!list[@]}"; do
             printf '%3d  %s\n' $((i + 1)) "${list[$i]}" >&2
         done
     fi
-    ask "Reprendre dans quel dossier ? N° ou chemin (vide = %s) : " "$PWD" >&2
+    ask "Resume in which folder? No. or path (empty = %s): " "$PWD" >&2
     read -r new
     if [[ $new =~ ^[0-9]+$ ]]; then
-        { [ $((10#$new)) -ge 1 ] && [ $((10#$new)) -le ${#list[@]} ]; } || { msg "Numéro invalide : %s" "$new" >&2; return 1; }
+        { [ $((10#$new)) -ge 1 ] && [ $((10#$new)) -le ${#list[@]} ]; } || { msg "Invalid number: %s" "$new" >&2; return 1; }
         new="${list[$((10#$new - 1))]}"
     fi
     new="${new:-$PWD}"
     new="${new/#\~/$HOME}"
-    [ -d "$new" ] || { msg "Dossier introuvable : %s" "$new" >&2; return 1; }
+    [ -d "$new" ] || { msg "Folder not found: %s" "$new" >&2; return 1; }
     new=$(cd "$new" && pwd -P)
     enc=$(printf '%s' "$new" | sed 's/[^A-Za-z0-9]/-/g')
     dest="$CLAUDE_DIR/projects/$enc"
     id=$(basename "$file" .jsonl)
-    [ -e "$dest/$id.jsonl" ] && { msg "Existe déjà : %s" "$dest/$id.jsonl" >&2; return 1; }
+    [ -e "$dest/$id.jsonl" ] && { msg "Already exists: %s" "$dest/$id.jsonl" >&2; return 1; }
     if [ "$DRY_RUN" -eq 1 ]; then
         msg "[simulation] %s -> %s" "$file" "$dest/" >&2
         return 0
@@ -275,33 +275,33 @@ conv_move() {
     mkdir -p "$dest" && mv "$file" "$dest/" || return 1
     [ -d "${file%.jsonl}" ] && { mv "${file%.jsonl}" "$dest/" || return 1; }
     file="$dest/$id.jsonl"
-    # Chemins réécrits (ancien dossier, ou tous s'il est inconnu) : la reprise suivante retrouve le dossier
+    # Paths rewritten (old folder, or all of them if unknown): the next resume finds the folder
     OLD="$old" NEW="$new" perl -i -pe '
         BEGIN { sub esc { my $s = shift; $s =~ s/([\\"])/\\$1/g; $s } ($o, $n) = (esc($ENV{OLD}), esc($ENV{NEW})) }
         if ($o eq "") { s/"cwd":"(?:[^"\\]|\\.)*"/"cwd":"$n"/g } else { s/"cwd":"\Q$o\E"/"cwd":"$n"/g }
     ' "$file" || return 1
-    msg "Conversation déplacée vers : %s" "$new" >&2
+    msg "Conversation moved to: %s" "$new" >&2
     printf '%s' "$new"
 }
 
-# Liste numérotée, puis une saisie : "r N" (resume) ou "d N N N" (delete)
+# Numbered list, then an input: "r N" (resume) or "d N N N" (delete)
 conv_menu() {
     local action nums num cid dir project selected=()
     conv_list
     [ ${#CONV_IDS[@]} -gt 0 ] || return 0
-    ask "r N = resume, d N N = delete (vide = annuler) : "
+    ask "r N = resume, d N N = delete (empty = cancel): "
     read -r action nums
     nums=${nums//,/ }
     check_numbers "$nums" ${#CONV_IDS[@]}
     case "$action" in
         r|resume)
-            # shellcheck disable=SC2086  # découpage voulu des numéros saisis
+            # shellcheck disable=SC2086  # numbers are split on purpose
             set -- $nums
-            [ $# -eq 1 ] || { msg "resume : un seul numéro."; exit 1; }
+            [ $# -eq 1 ] || { msg "resume: one number only."; exit 1; }
             num=$((10#$1))
             cid="${CONV_IDS[$((num - 1))]}"
-            # Dossier de la session : celui dont le nom encodé est le dossier de projet
-            # (après un /cd, la conversation est rangée sous le nouveau dossier)
+            # Session folder: the one whose encoded name is the project folder
+            # (after a /cd, the conversation is filed under the new folder)
             project=$(basename "$(dirname "${CONV_FILES[$((num - 1))]}")")
             dir=$(jq -r 'select(.cwd) | .cwd' "${CONV_FILES[$((num - 1))]}" 2>/dev/null \
                 | awk -v p="$project" '{ e = $0; gsub(/[^A-Za-z0-9]/, "-", e) } e == p { print; exit }')
@@ -317,20 +317,20 @@ conv_menu() {
                     *) selected+=("$cid") ;;
                 esac
             done
-            [ ${#selected[@]} -gt 0 ] || { msg "Annulé."; exit 0; }
-            msg "Conversations à supprimer : %s" "${#selected[@]}"
+            [ ${#selected[@]} -gt 0 ] || { msg "Cancelled."; exit 0; }
+            msg "Conversations to delete: %s" "${#selected[@]}"
             confirm
             ASSUME_YES=1
             for cid in "${selected[@]}"; do
                 conv_one "$cid"
             done
             ;;
-        *) msg "Annulé."; exit 0 ;;
+        *) msg "Cancelled."; exit 0 ;;
     esac
 }
 
-# Dossier de travail temporaire d'une conversation : $TMP_DIR/s/<numéro>. Le numéro n'est écrit que dans la
-# conversation ; seule la première mention compte, les suivantes peuvent parler d'une autre conversation.
+# Temporary work folder of a conversation: $TMP_DIR/s/<number>. The number is only written in the
+# conversation; only the first mention counts, later ones may be about another conversation.
 conv_scratch() {
     local f n
     for f in "$CLAUDE_DIR/projects"/*/"$1.jsonl"; do
@@ -341,7 +341,7 @@ conv_scratch() {
     return 0
 }
 
-# Une ligne « id début » par conversation ouverte ; « ? » si une fiche est illisible
+# One "id start" line per open conversation; "?" if a record is unreadable
 conv_open() {
     local f pid start id
     for f in "$CLAUDE_DIR/sessions"/*.json; do
@@ -357,24 +357,24 @@ conv_open() {
 conv_one() {
     local cid="$1" targets=() item agents=0 sub pid f
 
-    # Format attendu d'un id de session (évite tout motif dangereux dans rm)
+    # Expected format of a session id (keeps dangerous patterns out of rm)
     if ! [[ "$cid" =~ ^[0-9a-fA-F-]{8,}$ ]]; then
-        msg "Id invalide : %s" "$cid"
+        msg "Invalid id: %s" "$cid"
         exit 1
     fi
     if conv_open | grep -qE "^($cid |\?)"; then
-        msg "Conversation ouverte, gardée : %s. Ferme-la d'abord." "$cid"
+        msg "Open conversation, kept: %s. Close it first." "$cid"
         return 0
     fi
 
-    # Transcript principal et dossier de la conversation (sous-agents compris)
+    # Main transcript and folder of the conversation (subagents included)
     if [ -d "$CLAUDE_DIR/projects" ]; then
         while IFS= read -r -d '' item; do
             targets+=("$item")
         done < <(find "$CLAUDE_DIR/projects" -mindepth 2 -maxdepth 2 \( -name "$cid.jsonl" -o -name "$cid" \) -print0)
     fi
 
-    # Données annexes de la session
+    # Other session data
     for sub in $SESSION_SUBDIRS; do
         if [ -d "$CLAUDE_DIR/$sub" ]; then
             while IFS= read -r -d '' item; do
@@ -383,7 +383,7 @@ conv_one() {
         fi
     done
 
-    # Registre des processus : <pid>.json contient le sessionId, <pid>.*.key l'accompagne
+    # Process records: <pid>.json holds the sessionId, <pid>.*.key goes with it
     if [ -d "$CLAUDE_DIR/sessions" ]; then
         while IFS= read -r item; do
             pid=$(basename "$item" .json)
@@ -393,7 +393,7 @@ conv_one() {
         done < <(grep -lE "\"sessionId\": ?\"$cid\"" "$CLAUDE_DIR/sessions"/*.json 2>/dev/null)
     fi
 
-    # Dossier temporaire de la session
+    # Temporary folder of the session
     if [ -d "$TMP_DIR" ]; then
         while IFS= read -r -d '' item; do
             targets+=("$item")
@@ -408,32 +408,32 @@ conv_one() {
     fi
 
     if [ ${#targets[@]} -eq 0 ] && [ "$hist" -eq 0 ]; then
-        msg "Aucune conversation trouvée pour : %s" "$cid"
+        msg "No conversation found for: %s" "$cid"
         exit 1
     fi
 
-    msg "Conversation : %s" "$cid"
-    msg "Seront mis à la Corbeille (données temporaires : supprimées directement) :"
+    msg "Conversation: %s" "$cid"
+    msg "Will be moved to the Trash (temporary data: deleted directly):"
     for item in ${targets[@]+"${targets[@]}"}; do
         echo "  - ${item#"$CLAUDE_DIR"/}"
         if [ -d "$item" ]; then
             agents=$((agents + $(find "$item" -type f -name "agent-*.jsonl" | wc -l)))
         fi
     done
-    msg "  - sous-agents : %s" "$agents"
-    msg "  - history.jsonl : %s ligne(s)" "$hist"
+    msg "  - subagents: %s" "$agents"
+    msg "  - history.jsonl: %s line(s)" "$hist"
     confirm
 
     for item in ${targets[@]+"${targets[@]}"}; do
         case "$item" in
             "$TMP_DIR"/*|"$CLAUDE_DIR"/session-env/*|"$CLAUDE_DIR"/sessions/*)
-                if [ "$DRY_RUN" -eq 1 ]; then msg "[simulation] %s : supprimé" "$item"
+                if [ "$DRY_RUN" -eq 1 ]; then msg "[simulation] %s: deleted" "$item"
                 else rm -rf "$item" && count=$((count + 1)); fi ;;
             *) trash_item "$item" ;;
         esac
     done
 
-    # Retire les lignes de cette session de l'historique ; l'ancien historique va à la Corbeille
+    # Removes the lines of this session from the history; the old history goes to the Trash
     if [ "$hist" -gt 0 ] && [ "$DRY_RUN" -eq 0 ]; then
         grep -vE "\"sessionId\": ?\"$cid\"" "$CLAUDE_DIR/history.jsonl" > "$CLAUDE_DIR/history.jsonl.tmp" || true
         trash_item "$CLAUDE_DIR/history.jsonl" && mv "$CLAUDE_DIR/history.jsonl.tmp" "$CLAUDE_DIR/history.jsonl"
@@ -443,26 +443,26 @@ conv_one() {
 
 # --- traces ---------------------------------------------------------------
 
-# Conversation qui existe encore : $1 id
+# Does the conversation still exist? $1: id
 conv_exists() { [ -n "$(find "$CLAUDE_DIR/projects" -mindepth 2 -maxdepth 2 -name "$1.jsonl" -print 2>/dev/null | head -1)" ]; }
 
-# Restes qui n'appartiennent à aucune conversation, inutilisés depuis un jour.
-# Rien de ce qui a servi depuis le lancement d'une conversation ouverte n'est touché.
+# Leftovers that belong to no conversation, unused for a day.
+# Nothing used since an open conversation started is touched.
 traces() {
     local f id start since keep="" targets=() item
     case "${1:-}" in ""|--auto) ;; *) usage ;; esac
     since=$(($(date +%s) - 86400))
     while read -r id start; do
-        if [ "$id" = "?" ]; then msg "Conversation ouverte illisible : rien effacé."; return 0; fi
+        if [ "$id" = "?" ]; then msg "Unreadable open conversation: nothing deleted."; return 0; fi
         [ "$start" -lt "$since" ] && since=$start
     done < <(conv_open)
     since=$(date -r "$since" "+%Y-%m-%d %H:%M:%S")
-    # Dossiers de travail des conversations gardées, un par ligne
+    # Work folders of the conversations kept, one per line
     for f in "$CLAUDE_DIR/projects"/*/*.jsonl; do
         [ -f "$f" ] && keep="$keep$(conv_scratch "$(basename "$f" .jsonl)")"$'\n'
     done
-    # Aucune conversation lisible : tout semblerait abandonné, donc rien n'est effacé
-    [ -n "$keep" ] || { msg "Aucune conversation."; return 0; }
+    # No readable conversation: everything would look abandoned, so nothing is deleted
+    [ -n "$keep" ] || { msg "No conversations."; return 0; }
 
     while IFS= read -r -d '' item; do
         conv_exists "$(basename "$item")" && continue
@@ -470,23 +470,23 @@ traces() {
         [ -z "$(find "$item" -newermt "$since" -print 2>/dev/null | head -1)" ] && targets+=("$item")
     done < <(find "$TMP_DIR" -mindepth 2 -maxdepth 2 -type d -print0 2>/dev/null
              find "$CLAUDE_DIR/session-env" "$CLAUDE_DIR/file-history" -mindepth 1 -maxdepth 1 -type d -name "*-*-*-*-*" -print0 2>/dev/null)
-    # Textes collés, que l'historique ne cite plus
+    # Pasted texts no longer mentioned in the history
     while IFS= read -r -d '' item; do
         grep -qF "$(basename "$item" .txt)" "$CLAUDE_DIR/history.jsonl" 2>/dev/null || targets+=("$item")
     done < <(find "$CLAUDE_DIR/paste-cache" -mindepth 1 -maxdepth 1 -type f -name "*.txt" ! -newermt "$since" -print0 2>/dev/null)
-    # Dossiers vides laissés dans le dossier perso : un seul fichier dedans, et ils sont gardés
+    # Empty folders left in the home folder: a single file inside, and they are kept
     while IFS= read -r -d '' item; do
         [ -z "$(find "$item" \( ! -type d -o -newermt "$since" \) -print 2>/dev/null | head -1)" ] && targets+=("$item")
     done < <(find "$HOME" -mindepth 1 -maxdepth 1 -type d -name ".claude-empty-*" -print0 2>/dev/null)
-    # Journaux de tests téléchargés par gh, qui les reprend au besoin
+    # Test logs downloaded by gh, which fetches them again if needed
     while IFS= read -r -d '' item; do
         targets+=("$item")
     done < <(find "$HOME/.cache/gh" -mindepth 1 -maxdepth 1 -type f -name "run-log-*.zip" -print0 2>/dev/null)
 
-    [ ${#targets[@]} -gt 0 ] || { msg "Aucune trace."; return 0; }
-    msg "Seront effacés définitivement :"
+    [ ${#targets[@]} -gt 0 ] || { msg "No leftovers."; return 0; }
+    msg "Will be deleted permanently:"
     printf '  - %s\n' "${targets[@]}"
-    [ "$DRY_RUN" -eq 1 ] && { msg "Mode simulation : rien ne sera modifié."; return 0; }
+    [ "$DRY_RUN" -eq 1 ] && { msg "Simulation mode: nothing will be changed."; return 0; }
     [ "${1:-}" = "--auto" ] || confirm
     for item in "${targets[@]}"; do
         case "$item" in
@@ -496,10 +496,10 @@ traces() {
     done
 }
 
-# --- contrôle -------------------------------------------------------------
+# --- check ----------------------------------------------------------------
 
-# Éléments présents dans les dossiers où une commande peut laisser des fichiers. $1 : dossier de la conversation.
-# Bureau, Documents et Téléchargements sont laissés de côté : macOS demanderait une autorisation.
+# Items in the folders where a command may leave files. $1: folder of the conversation.
+# Desktop, Documents and Downloads are left out: macOS would ask for permission.
 watched() {
     local d repo parent
     for d in "$HOME" "$HOME/Applications" "$HOME/.config" "$HOME/.cache" "$HOME/.cache/gh" "$HOME/Library/Caches" \
@@ -507,7 +507,7 @@ watched() {
         find "$d" -mindepth 1 -maxdepth 1 2>/dev/null
     done
     case "$1" in "$HOME"/?*) ;; *) return 0 ;; esac
-    # Projet de la conversation et projets voisins : fichiers que git ne connaît pas
+    # Project of the conversation and neighbouring projects: files unknown to git
     parent=$(dirname "$1")
     case "$parent" in
         "$HOME"|"$HOME/Desktop"|"$HOME/Documents"|"$HOME/Downloads") parent="" ;;
@@ -521,124 +521,123 @@ watched() {
         done
 }
 
-# Appelé par Claude Code (données reçues en JSON). debut : note ce qui existe ; fin : code 2 si des éléments sont apparus,
-# ce qui oblige Claude à les effacer ou à les signaler avant de rendre la main.
-controle() {
+# Called by Claude Code (JSON input). start: records what exists; end: code 2 if items appeared,
+# which makes Claude delete or report them before finishing.
+check() {
     local json id cwd dir new
     json=$(cat)
     id=$(sed -nE 's/.*"session_id": ?"([0-9a-fA-F-]{8,})".*/\1/p' <<< "$json" | head -1)
     cwd=$(sed -nE 's/.*"cwd": ?"([^"]*)".*/\1/p' <<< "$json" | head -1)
     [ -n "$id" ] || return 0
-    dir="$TMP_DIR/controle/$id"
+    dir="$TMP_DIR/check/$id"
     case "${1:-}" in
-        debut) (umask 077; mkdir -p "$dir" && watched "$cwd" | LC_ALL=C sort -u > "$dir/avant") ;;
-        fin)
-            # Déjà signalé une fois pour cette réponse, ou début inconnu : ne pas insister
+        start) (umask 077; mkdir -p "$dir" && watched "$cwd" | LC_ALL=C sort -u > "$dir/before") ;;
+        end)
+            # Already reported once for this answer, or unknown start: do not insist
             grep -qE '"stop_hook_active": ?true' <<< "$json" && return 0
-            [ -f "$dir/avant" ] || return 0
-            # Fichiers que macOS et Claude Code recréent sans arrêt
-            new=$(watched "$cwd" | LC_ALL=C sort -u | LC_ALL=C comm -13 "$dir/avant" - \
+            [ -f "$dir/before" ] || return 0
+            # Files that macOS and Claude Code keep creating again
+            new=$(watched "$cwd" | LC_ALL=C sort -u | LC_ALL=C comm -13 "$dir/before" - \
                 | grep -vE '/\.DS_Store$|/\.claude\.json[^/]*$|/\.zsh_[^/]*$|/Preferences/[^/]*\.plist\.[A-Za-z0-9]+$|/Library/[^/]+/com\.apple\.([^p]|p[^y])')
             [ -n "$new" ] || return 0
-            { msg "Nouveaux éléments depuis le début de cette réponse :"
+            { msg "New items since the start of this answer:"
               printf '  - %s\n' "${new//$'\n'/$'\n'  - }"
-              msg "Vérifie l'origine de chacun. Efface ceux que tu as créés et qui ne servent plus ; ne touche pas à ceux d'un autre programme."
-              msg "Puis redonne ta réponse complète, car seul ton dernier message est lu. Signale-y les fichiers que tu laisses."
+              msg "Check where each one comes from. Delete those you created and no longer need; leave those of other programs alone."
+              msg "Then give your full answer again, because only your last message is read. Mention the files you leave."
             } >&2
             exit 2 ;;
         *) usage ;;
     esac
 }
 
-# --- lancement ------------------------------------------------------------
+# --- startup --------------------------------------------------------------
 
 run() {
     case "$1" in
         conv-list)
             claude_notice
-            [ -d "$CLAUDE_DIR" ] || { msg "Dossier introuvable : %s" "$CLAUDE_DIR"; exit 1; }
+            [ -d "$CLAUDE_DIR" ] || { msg "Folder not found: %s" "$CLAUDE_DIR"; exit 1; }
             warn_running
             conv_menu ;;
         traces) traces "${2:-}" ;;
-        controle) controle "${2:-}"; return 0 ;;
+        check) check "${2:-}"; return 0 ;;
         lang) lang_run "${2:-}" ;;
         *) usage ;;
     esac
     case "$count" in
-        0) msg "Terminé." ;;
-        1) msg "Terminé (1 élément traité)." ;;
-        *) msg "Terminé (%s éléments traités)." "$count" ;;
+        0) msg "Done." ;;
+        1) msg "Done (1 item processed)." ;;
+        *) msg "Done (%s items processed)." "$count" ;;
     esac
 }
 
-# --- catalogue des traductions (français -> anglais), séparées par une tabulation ---
+# --- translation catalog (English -> French), separated by a tab ---
 
 i18n_catalog() {
     cat <<'EOF'
-claude-browser : conversations de Claude Code. Sans argument : liste, puis reprise ou suppression.	claude-browser: Claude Code conversations. Without arguments: list, then resume or delete.
-Commandes	Commands
-  conv-list         : conversations, puis reprise ou suppression (comme sans argument)	  conv-list         : conversations, then resume or delete (same as without arguments)
-  traces [--auto]   : efface les restes sans conversation, après un jour (--auto : sans question)	  traces [--auto]   : delete leftovers without a conversation, after a day (--auto: no question)
-  controle debut|fin : pour les hooks de Claude Code, signale les fichiers créés pendant une réponse	  controle debut|fin : for Claude Code hooks, reports the files created during an answer
-  lang en|fr        : langue de claude-browser (anglais par défaut)	  lang en|fr        : claude-browser language (English by default)
-Les conversations et historiques vont à la Corbeille ; les données temporaires sont supprimées directement.	Conversations and histories go to the Trash; temporary data is deleted directly.
-Seront mis à la Corbeille (données temporaires : supprimées directement) :	Will be moved to the Trash (temporary data: deleted directly):
-Conversation ouverte, gardée : %s. Ferme-la d'abord.	Open conversation, kept: %s. Close it first.
-Nouveaux éléments depuis le début de cette réponse :	New items since the start of this answer:
-Vérifie l'origine de chacun. Efface ceux que tu as créés et qui ne servent plus ; ne touche pas à ceux d'un autre programme.	Check where each one comes from. Delete those you created and no longer need; leave those of other programs alone.
-Puis redonne ta réponse complète, car seul ton dernier message est lu. Signale-y les fichiers que tu laisses.	Then give your full answer again, because only your last message is read. Mention the files you leave.
-Réglages	Settings
+claude-browser: Claude Code conversations. Without arguments: list, then resume or delete.	claude-browser : conversations de Claude Code. Sans argument : liste, puis reprise ou suppression.
+Commands	Commandes
+  conv-list         : conversations, then resume or delete (same as without arguments)	  conv-list         : conversations, puis reprise ou suppression (comme sans argument)
+  traces [--auto]   : delete leftovers without a conversation, after a day (--auto: no question)	  traces [--auto]   : efface les restes sans conversation, après un jour (--auto : sans question)
+  check start|end   : for Claude Code hooks, reports the files created during an answer	  check start|end   : pour les hooks de Claude Code, signale les fichiers créés pendant une réponse
+  lang en|fr        : claude-browser language (English by default)	  lang en|fr        : langue de claude-browser (anglais par défaut)
+Conversations and histories go to the Trash; temporary data is deleted directly.	Les conversations et historiques vont à la Corbeille ; les données temporaires sont supprimées directement.
+Will be moved to the Trash (temporary data: deleted directly):	Seront mis à la Corbeille (données temporaires : supprimées directement) :
+Open conversation, kept: %s. Close it first.	Conversation ouverte, gardée : %s. Ferme-la d'abord.
+New items since the start of this answer:	Nouveaux éléments depuis le début de cette réponse :
+Check where each one comes from. Delete those you created and no longer need; leave those of other programs alone.	Vérifie l'origine de chacun. Efface ceux que tu as créés et qui ne servent plus ; ne touche pas à ceux d'un autre programme.
+Then give your full answer again, because only your last message is read. Mention the files you leave.	Puis redonne ta réponse complète, car seul ton dernier message est lu. Signale-y les fichiers que tu laisses.
+Settings	Réglages
 Option	Option
-  --dry-run <cmd>   : simulation, rien n'est modifié	  --dry-run <cmd>   : simulation, nothing is changed
-  --version         : version de claude-browser	  --version         : claude-browser version
-oui	yes
-Langue : français	Language: English
-Confirmer ? (oui/non) 	Confirm? (yes/no)
-Annulé.	Cancelled.
-Attention : un processus Claude Code semble actif. Ferme-le avant de continuer.	Warning: a Claude Code process seems to be running. Close it before continuing.
-[simulation] %s : supprimé	[simulation] %s: deleted
-Numéro invalide : %s	Invalid number: %s
-Refusé (hors de $HOME) : %s	Refused (outside $HOME): %s
-Introuvable : %s	Not found: %s
-[simulation] %s -> Corbeille	[simulation] %s -> Trash
-Refusé par macOS : %s (donne l'accès complet au disque au Terminal, dans Réglages Système > Confidentialité et sécurité)	Refused by macOS: %s (give Full Disk Access to Terminal, in System Settings > Privacy & Security)
-Info : ces commandes lisent l'organisation interne de %s, vérifiée avec Claude Code %s.	Info: these commands read the internal layout of %s, checked with Claude Code %s.
-Attention : ta version est %s. Si elle a changé cette organisation, des fichiers pourraient être mal visés.	Warning: your version is %s. If it changed this layout, the wrong files could be targeted.
-Mode simulation : rien ne sera modifié.	Simulation mode: nothing will be changed.
-Aucune conversation.	No conversations.
-jq requis pour la liste.	jq is required for the list.
-N°	No.
+  --dry-run <cmd>   : simulation, nothing is changed	  --dry-run <cmd>   : simulation, rien n'est modifié
+  --version         : claude-browser version	  --version         : version de claude-browser
+Language: English	Langue : français
+Confirm? (yes/no) 	Confirmer ? (oui/non) 
+Cancelled.	Annulé.
+Warning: a Claude Code process seems to be running. Close it before continuing.	Attention : un processus Claude Code semble actif. Ferme-le avant de continuer.
+[simulation] %s: deleted	[simulation] %s : supprimé
+Invalid number: %s	Numéro invalide : %s
+Refused (outside $HOME): %s	Refusé (hors de $HOME) : %s
+Not found: %s	Introuvable : %s
+[simulation] %s -> Trash	[simulation] %s -> Corbeille
+Refused by macOS: %s (give Full Disk Access to Terminal, in System Settings > Privacy & Security)	Refusé par macOS : %s (donne l'accès complet au disque au Terminal, dans Réglages Système > Confidentialité et sécurité)
+Info: these commands read the internal layout of %s, checked with Claude Code %s.	Info : ces commandes lisent l'organisation interne de %s, vérifiée avec Claude Code %s.
+Warning: your version is %s. If it changed this layout, the wrong files could be targeted.	Attention : ta version est %s. Si elle a changé cette organisation, des fichiers pourraient être mal visés.
+Simulation mode: nothing will be changed.	Mode simulation : rien ne sera modifié.
+No conversations.	Aucune conversation.
+jq is required for the list.	jq requis pour la liste.
+No.	N°
 Date	Date
-Projet	Project
+Project	Projet
 Id	Id
-Résumé	Summary
-r N = resume, d N N = delete (vide = annuler) : 	r N = resume, d N N = delete (empty = cancel):
-resume : un seul numéro.	resume: one number only.
-Dossier d'origine introuvable : %s	Original folder not found: %s
-Dossiers proches :	Nearby folders:
-Reprendre dans quel dossier ? N° ou chemin (vide = %s) : 	Resume in which folder? No. or path (empty = %s):
-Existe déjà : %s	Already exists: %s
+Summary	Résumé
+r N = resume, d N N = delete (empty = cancel): 	r N = resume, d N N = delete (vide = annuler) : 
+resume: one number only.	resume : un seul numéro.
+Original folder not found: %s	Dossier d'origine introuvable : %s
+Nearby folders:	Dossiers proches :
+Resume in which folder? No. or path (empty = %s): 	Reprendre dans quel dossier ? N° ou chemin (vide = %s) : 
+Already exists: %s	Existe déjà : %s
 [simulation] %s -> %s	[simulation] %s -> %s
-Conversation déplacée vers : %s	Conversation moved to: %s
-Conversations à supprimer : %s	Conversations to delete: %s
-Id invalide : %s	Invalid id: %s
-Aucune conversation trouvée pour : %s	No conversation found for: %s
-Conversation : %s	Conversation: %s
-  - sous-agents : %s	  - subagents: %s
-  - history.jsonl : %s ligne(s)	  - history.jsonl: %s line(s)
-Conversation ouverte illisible : rien effacé.	Unreadable open conversation: nothing deleted.
-Aucune trace.	No leftovers.
-Seront effacés définitivement :	Will be deleted permanently:
-Terminé.	Done.
-Terminé (1 élément traité).	Done (1 item processed).
-Terminé (%s éléments traités).	Done (%s items processed).
-Dossier introuvable : %s	Folder not found: %s
+Conversation moved to: %s	Conversation déplacée vers : %s
+Conversations to delete: %s	Conversations à supprimer : %s
+Invalid id: %s	Id invalide : %s
+No conversation found for: %s	Aucune conversation trouvée pour : %s
+Conversation: %s	Conversation : %s
+  - subagents: %s	  - sous-agents : %s
+  - history.jsonl: %s line(s)	  - history.jsonl : %s ligne(s)
+Unreadable open conversation: nothing deleted.	Conversation ouverte illisible : rien effacé.
+No leftovers.	Aucune trace.
+Will be deleted permanently:	Seront effacés définitivement :
+Done.	Terminé.
+Done (1 item processed).	Terminé (1 élément traité).
+Done (%s items processed).	Terminé (%s éléments traités).
+Folder not found: %s	Dossier introuvable : %s
 EOF
 }
 
-# Chargé comme bibliothèque (tests) : les fonctions sont définies, rien n'est lancé
+# Loaded as a library (tests): functions are defined, nothing runs
 if [ "${CLAUDE_BROWSER_LIB:-0}" = "1" ]; then
-    # shellcheck disable=SC2317  # « exit » ne sert que si le fichier est lancé au lieu d'être chargé
+    # shellcheck disable=SC2317  # "exit" only matters if the file is run instead of loaded
     return 0 2>/dev/null || exit 0
 fi
 

@@ -14,7 +14,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Added
 
 - `traces`: deletes leftovers that belong to no conversation, by hand or from a Claude Code hook (`--auto`).
-- `controle`: for Claude Code hooks, makes Claude delete or report the files it created during an answer.
+- `check`: for Claude Code hooks, makes Claude delete or report the files it created during an answer.
 - `conv-list`: resumes a conversation whose original folder is gone, from another folder.
 
 ### Fixed

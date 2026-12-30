@@ -1,4 +1,4 @@
-# Vérification automatique à chaque envoi : shellcheck puis tests, sur une machine macOS de GitHub
+# Runs on every push: shellcheck, then tests, on a macOS machine at GitHub
 name: CI
 
 on:

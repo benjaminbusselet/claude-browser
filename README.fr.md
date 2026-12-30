@@ -12,7 +12,7 @@
 |---|---|
 | `conv-list` | Liste les conversations (date, projet, résumé), puis en reprend une ou en supprime. Comme sans argument |
 | `traces` | Efface les restes qui n'appartiennent à aucune conversation, après un jour : dossiers temporaires, données de session, dossiers `~/.claude-empty-*` vides, journaux de tests GitHub. `--auto` : sans question |
-| `controle debut\|fin` | Pour les hooks de Claude Code : oblige Claude à effacer ou à signaler les fichiers créés pendant une réponse |
+| `check start\|end` | Pour les hooks de Claude Code : oblige Claude à effacer ou à signaler les fichiers créés pendant une réponse |
 | `lang en/fr` | Langue de l'interface (anglais par défaut) |
 
 `./claude-browser.sh -h` affiche la liste complète. Supprimer une conversation efface aussi ses dossiers temporaires et ses données de session. Une conversation ouverte n'est jamais supprimée.
